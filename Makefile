@@ -35,7 +35,7 @@ OFILES := source/main.o source/fb.o
 #---------------------------------------------------------------------------------
 # Code generation
 #---------------------------------------------------------------------------------
-CFLAGS  = -O2 -g -Wall -Wextra -std=gnu99 -mcpu=cell $(MACHDEP) $(LIBPSL1GHT_INC)
+CFLAGS  = -O2 -g -Wall -Wextra -std=gnu99 -mcpu=cell $(MACHDEP) $(LIBPSL1GHT_INC) -I$(PS3DEV)/portlibs/ppu/include -I$(PS3DEV)/portlibs/ppu/include/freetype2
 LDFLAGS = $(MACHDEP) $(LIBPSL1GHT_LIB) -Wl,-Map,$(TARGET).map
 
 # PSL1GHT provides every one of these; no external portlibs are required.
