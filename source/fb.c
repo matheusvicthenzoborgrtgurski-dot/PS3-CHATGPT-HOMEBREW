@@ -12,6 +12,9 @@
 #include <malloc.h>
 #include <unistd.h>
 
+#include <ft2build.h>
+#include FT_FREETYPE_H
+
 #include <ppu-types.h>
 #include <sysutil/video.h>
 #include <rsx/gcm_sys.h>
