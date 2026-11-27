@@ -11,7 +11,7 @@
  * Text is drawn with an embedded 5x7 bitmap font directly into the RSX
  * framebuffer, so the package has no external assets besides ICON0.PNG.
  */
-#include <stdio.h>
+#}include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <lv2/systime.h>
@@ -183,7 +183,7 @@ static int decode_char(const char **sp)
     }
     *sp += 1;
     return -1;
-}
+
 
 /* Cell width in font units for a decoded character. */
 static int glyph_units(int cp)
@@ -471,14 +471,23 @@ int main(void)
 
     printf("PS3 CHATGPT - SYSTEM ONLINE (%ux%u)\n", width, height);
 
+    credits_start = sysGetSystemTime();
+
     ioPadInit(PAD_PORTS);
     if (register_sysutil_callback() != 0)
-        printf("PS3 CHATGPT: sysutil callback unavailable, XMB quit will not be handled\n");
+        if (register_sysutil_callback() != 0) {
+    printf("PS3 CHATGPT: sysutil callback unavailable, XMB quit will not be handled\n");
+}
 
-        {
+    {
         Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
-        render(&canvas, 0);
-    }
+
+if (show_credits)
+    draw_credits(&canvas, frame++);
+else
+    render(&canvas, frame++);
+
+        }
     fb_present(0);
     current = 1;
     while (g_running) {
@@ -490,9 +499,18 @@ int main(void)
         if (!g_running)
             break;
 
-        fb_wait();
-        render(&canvas, frame++);
-        fb_present(current);
+fb_wait();
+
+if (show_credits &&
+    (u64)sysGetSystemTime() - credits_start >= 4000000ULL)
+    show_credits = 0;
+
+if (show_credits)
+    draw_credits(&canvas, frame++);
+else
+    render(&canvas, frame++);
+
+fb_present(current);
         current ^= 1;
     }
 
