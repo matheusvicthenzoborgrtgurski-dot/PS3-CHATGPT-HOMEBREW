@@ -24,16 +24,15 @@
 /* ------------------------------------------------------------------------- */
 /* Palette (XRGB)                                                            */
 /* ------------------------------------------------------------------------- */
-#define COL_BG_A      0x00060A0Eu
-#define COL_BG_B      0x0004070Au
-#define COL_WHITE     0x00E8F6FFu
-#define COL_CYAN      0x0038E1F2u
-#define COL_DIM       0x00406775u
-#define COL_GLOW      0x000B3944u
-#define COL_GREEN     0x004CE08Au
-#define COL_AMBER     0x00F2B441u
-#define COL_PANEL     0x00142A33u
-
+#define COL_BG_A      0x00100820u
+#define COL_BG_B      0x00060312u
+#define COL_WHITE     0x00F4EFFFu
+#define COL_CYAN      0x00B56CFFu
+#define COL_DIM       0x007D6699u
+#define COL_GLOW      0x003A145Au
+#define COL_GREEN     0x007BFFB0u
+#define COL_AMBER     0x00D69AFFu
+#define COL_PANEL     0x00241638u
 /* Number of controller ports initialised with ioPadInit(); padInfo/
  * padData arrays are MAX_PADS (127) entries wide. */
 #define PAD_PORTS     7
@@ -229,6 +228,58 @@ static int text_width(const char *s, int scale)
     return (units - 1) * scale;
 }
 
+static void draw_credits(Canvas *c, unsigned frame)
+{
+    const char *title = "PS3 CHATGPT";
+    const char *name = "MATHEUS VITCHENZO";
+    const char *role = "PROJECT CREATOR";
+    const char *assistant = "OPENAI CHATGPT";
+    const char *credit = "PROGRAMMING ASSISTANT";
+    const char *tagline = "A PROJECT BUILT WITH CREATIVITY";
+
+    int scale = c->height / 180;
+    int center = c->width / 2;
+    int y = c->height / 5;
+    int blink = (frame / 20) % 2;
+
+    if (scale < 2)
+        scale = 2;
+
+    fill_background(c);
+    draw_frame(c);
+
+    draw_text(c, center - text_width(title, scale) / 2,
+              y, scale, COL_CYAN, title);
+
+    y += 12 * scale;
+
+    draw_text(c, center - text_width(name, scale) / 2,
+              y, scale, COL_WHITE, name);
+
+    y += 9 * scale;
+
+    draw_text(c, center - text_width(role, scale) / 2,
+              y, scale, COL_DIM, role);
+
+    y += 13 * scale;
+
+    draw_text(c, center - text_width(assistant, scale) / 2,
+              y, scale, COL_CYAN, assistant);
+
+    y += 9 * scale;
+
+    draw_text(c, center - text_width(credit, scale) / 2,
+              y, scale, COL_DIM, credit);
+
+    y += 15 * scale;
+
+    draw_text(c, center - text_width(tagline, scale) / 2,
+              y, scale, COL_WHITE, tagline);
+
+    if (blink)
+        fill_rect(c, center - 3 * scale, c->height - 70,
+                  6 * scale, 3 * scale, COL_CYAN);
+}
 /* ------------------------------------------------------------------------- */
 /* Screen                                                                    */
 /* ------------------------------------------------------------------------- */
