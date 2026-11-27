@@ -58,6 +58,7 @@ int fb_init(u16 *width, u16 *height)
     videoConfiguration config;
     videoResolution resolution;
     int i;
+    u8 original_resolution;
 
     memset(g_buffers, 0, sizeof(g_buffers));
 
@@ -77,6 +78,8 @@ int fb_init(u16 *width, u16 *height)
         goto fail;
     }
 
+    original_resolution = state.displayMode.resolution;
+    
     if (videoGetResolution(state.displayMode.resolution, &resolution) != 0) {
         printf("fb: videoGetResolution failed\n");
         goto fail;
@@ -93,23 +96,51 @@ int fb_init(u16 *width, u16 *height)
         goto fail;
     }
 
-    /* Re-read the mode: the video system may have adjusted it. */
-    if (videoGetState(VIDEO_PRIMARY, 0, &state) != 0 ||
-        videoGetResolution(state.displayMode.resolution, &resolution) != 0) {
-        printf("fb: video mode re-read failed\n");
-        goto fail;
-    }
+    /* Try 720p first. */
+if (videoGetResolution(VIDEO_RESOLUTION_720, &resolution) == 0) {
+    memset(&config, 0, sizeof(config));
+    config.resolution = VIDEO_RESOLUTION_720;
+    config.format = VIDEO_BUFFER_FORMAT_XRGB;
+    config.pitch = (u32)resolution.width * sizeof(u32);
+    config.aspect = state.displayMode.aspect;
 
-    gcmSetFlipMode(GCM_FLIP_VSYNC);
-    gcmResetFlipStatus();
+    if (videoConfigure(VIDEO_PRIMARY, &config, NULL, 0) != 0) {
+        printf("fb: 720p unavailable, restoring original mode\n");
 
-    for (i = 0; i < FB_MAX_BUFFERS; i++) {
-        if (make_buffer(&g_buffers[i], resolution.width, resolution.height, i) != 0) {
-            printf("fb: display buffer %d allocation failed\n", i);
+        if (videoGetResolution(original_resolution, &resolution) != 0)
+            goto fail;
+
+        config.resolution = original_resolution;
+        config.pitch = (u32)resolution.width * sizeof(u32);
+
+        if (videoConfigure(VIDEO_PRIMARY, &config, NULL, 0) != 0) {
+            printf("fb: original video mode restore failed\n");
             goto fail;
         }
     }
+} else {
+    printf("fb: 720p lookup failed, keeping original mode\n");
 
+    if (videoGetResolution(original_resolution, &resolution) != 0)
+        goto fail;
+}
+
+    /* Re-read the actual video mode. */
+if (videoGetState(VIDEO_PRIMARY, 0, &state) != 0 ||
+    videoGetResolution(state.displayMode.resolution, &resolution) != 0) {
+    printf("fb: video mode re-read failed\n");
+    goto fail;
+}
+
+gcmSetFlipMode(GCM_FLIP_VSYNC);
+gcmResetFlipStatus();
+
+for (i = 0; i < FB_MAX_BUFFERS; i++) {
+    if (make_buffer(&g_buffers[i], resolution.width, resolution.height, i) != 0) {
+        printf("fb: display buffer %d allocation failed\n", i);
+        goto fail;
+    }
+}
     if (width != NULL)
         *width = resolution.width;
     if (height != NULL)
