@@ -495,7 +495,7 @@ int main(void)
         Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
 
 if (show_credits)
-    draw_credits(&canvas, frame++);
+    draw_credits(&canvas, frame++, freetype_ok);
 else
     render(&canvas, frame++);
 
@@ -518,7 +518,7 @@ if (show_credits &&
     show_credits = 0;
 
 if (show_credits)
-    draw_credits(&canvas, frame++);
+    draw_credits(&canvas, frame++, freetype_ok);
 else
     render(&canvas, frame++);
 
