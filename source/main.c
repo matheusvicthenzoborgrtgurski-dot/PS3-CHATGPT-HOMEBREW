@@ -228,6 +228,8 @@ static int text_width(const char *s, int scale)
     return (units - 1) * scale;
 }
 
+static void fill_background(Canvas *c);
+static void draw_frame(Canvas *c);
 static void draw_credits(Canvas *c, unsigned frame)
 {
     const char *title = "PS3 CHATGPT";
