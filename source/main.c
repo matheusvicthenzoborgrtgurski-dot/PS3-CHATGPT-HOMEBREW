@@ -231,7 +231,7 @@ static int text_width(const char *s, int scale)
 
 static void fill_background(Canvas *c);
 static void draw_frame(Canvas *c);
-static void draw_credits(Canvas *c, unsigned frame)
+static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
 {
     const char *title = "PS3 CHATGPT";
     const char *name = "MATHEUS VITCHENZO";
