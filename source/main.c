@@ -11,7 +11,7 @@
  * Text is drawn with an embedded 5x7 bitmap font directly into the RSX
  * framebuffer, so the package has no external assets besides ICON0.PNG.
  */
-#}include <stdio.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 #include <lv2/systime.h>
@@ -183,7 +183,7 @@ static int decode_char(const char **sp)
     }
     *sp += 1;
     return -1;
-
+}
 
 /* Cell width in font units for a decoded character. */
 static int glyph_units(int cp)
