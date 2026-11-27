@@ -57,6 +57,14 @@ jobs:
           "$PS3DEV/ppu/bin/ppu-gcc" --version | head -n 1
           cat "$PS3DEV/build.txt"
 
+      - name: Check FreeType availability
+        run: |
+          echo "Checking FreeType headers..."
+          find "$PS3DEV" -name ft2build.h
+
+          echo "Checking FreeType libraries..."
+          find "$PS3DEV" -name "libfreetype*"
+          
       - name: Build application and package
         run: make -j"$(nproc)" dist
 
