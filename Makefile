@@ -36,10 +36,9 @@ OFILES := source/main.o source/fb.o
 # Code generation
 #---------------------------------------------------------------------------------
 CFLAGS  = -O2 -g -Wall -Wextra -std=gnu99 -mcpu=cell $(MACHDEP) $(LIBPSL1GHT_INC) -I$(PS3DEV)/portlibs/ppu/include -I$(PS3DEV)/portlibs/ppu/include/freetype2
-LDFLAGS = $(MACHDEP) $(LIBPSL1GHT_LIB) -Wl,-Map,$(TARGET).map
+LDFLAGS = $(MACHDEP) $(LIBPSL1GHT_LIB) -L$(PS3DEV)/portlibs/ppu/lib -Wl,-Map,$(TARGET).map
 
-# PSL1GHT provides every one of these; no external portlibs are required.
-LIBS := -lgcm_sys -lrsx -lsysutil -lio -lrt -llv2 -lm
+LIBS := -lfreetype -lz -lgcm_sys -lrsx -lsysutil -lio -lrt -llv2 -lm
 
 include $(PSL1GHT)/ppu_rules
 
