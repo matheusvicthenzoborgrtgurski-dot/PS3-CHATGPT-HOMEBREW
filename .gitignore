@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# ------------------------------------------------------------------------------
+# PS3 / PSL1GHT build outputs
+# ------------------------------------------------------------------------------
+*.elf
+*.self
+*.fake.self
+*.pkg
+*.gnpdrm.pkg
+*.map
+source/*.o
+source/*.d

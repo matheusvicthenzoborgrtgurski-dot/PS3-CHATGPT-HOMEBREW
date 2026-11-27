@@ -1,0 +1,100 @@
+name: Build PS3 PKG
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # Pinned prebuilt ps3dev SDK (ps3toolchain + PSL1GHT + ps3libraries).
+  # Release: https://github.com/ps3dev/ps3dev/releases/tag/nightly-2026-11-16
+  # Contains PSL1GHT dd4e8c9be744e3273d665c393fa6d97a87402e2e.
+  PS3DEV_TAG: nightly-2026-11-16
+  PS3DEV_ASSET: ps3dev-linux-X64.tar.gz
+  PS3DEV_SHA256: 1d4a518cd0afc05dd75246d71ca016d8f8aa918ba3ec452ba92b865137afe054
+
+jobs:
+  build:
+    name: Cross-compile and package
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential python3 libgmp10 libssl3 zlib1g
+
+      - name: Cache ps3dev SDK
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/ps3dev.tar.gz
+          key: ps3dev-${{ env.PS3DEV_TAG }}
+
+      - name: Fetch and verify toolchain
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/ps3dev.tar.gz"
+          if [ ! -f "$ARCHIVE" ]; then
+            curl -fL --retry 3 --retry-delay 5 -o "$ARCHIVE" \
+              "https://github.com/ps3dev/ps3dev/releases/download/${PS3DEV_TAG}/${PS3DEV_ASSET}"
+          fi
+          echo "${PS3DEV_SHA256}  ${ARCHIVE}" | sha256sum -c -
+          rm -rf "$RUNNER_TEMP/ps3sdk"
+          mkdir -p "$RUNNER_TEMP/ps3sdk"
+          tar xzf "$ARCHIVE" -C "$RUNNER_TEMP/ps3sdk"
+          echo "PS3DEV=$RUNNER_TEMP/ps3sdk/ps3dev" >> "$GITHUB_ENV"
+          echo "PSL1GHT=$RUNNER_TEMP/ps3sdk/ps3dev" >> "$GITHUB_ENV"
+
+      - name: Show toolchain version
+        run: |
+          "$PS3DEV/ppu/bin/ppu-gcc" --version | head -n 1
+          cat "$PS3DEV/build.txt"
+
+      - name: Build application and package
+        run: make -j"$(nproc)" dist
+
+      - name: Inspect package contents
+        run: |
+          set -euo pipefail
+          ls -l dist
+          # The plain package lists its entries; the npdrm-finalised one only
+          # exposes its header (type 0x80000001).
+          "$PS3DEV/bin/pkg" -l dist/PS3-CHATGPT-TEST-debug.pkg
+          "$PS3DEV/bin/pkg" -l dist/PS3-CHATGPT-TEST.pkg | head -n 12
+          cat dist/SHA256SUMS.txt
+
+      - name: Assert package headers
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import struct
+
+          def header(path):
+              magic, revision, pkg_type = struct.unpack(">IHH", open(path, "rb").read(8))
+              assert magic == 0x7F504B47, "%s: bad PKG magic 0x%08x" % (path, magic)
+              return revision, pkg_type
+
+          revision, pkg_type = header("dist/PS3-CHATGPT-TEST.pkg")
+          assert revision == 0x8000, "final package not finalised (revision 0x%04x)" % revision
+          assert pkg_type == 0x0001, "final package is not a PS3 package (type 0x%04x)" % pkg_type
+
+          revision, pkg_type = header("dist/PS3-CHATGPT-TEST-debug.pkg")
+          assert revision == 0x0000, "debug package unexpectedly finalised (revision 0x%04x)" % revision
+          assert pkg_type == 0x0001, "debug package is not a PS3 package (type 0x%04x)" % pkg_type
+
+          print("PKG headers OK: final=0x8000/0x0001, debug=0x0000/0x0001")
+          PY
+
+      - name: Upload PKG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PS3-CHATGPT-TEST
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,194 @@
+/*
+ * PS3 CHATGPT - Fase 0
+ * Direct framebuffer setup for PSL1GHT.
+ *
+ * The sequence below is the standard way to get pixels on screen without the
+ * RSX 3D pipeline: create an RSX context over a block of host memory, ask the
+ * video system for the current display mode, configure it for XRGB output,
+ * register two display buffers and flip between them.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <malloc.h>
+#include <unistd.h>
+
+#include <ppu-types.h>
+#include <sysutil/video.h>
+#include <rsx/gcm_sys.h>
+#include <rsx/rsx.h>
+
+#include "fb.h"
+
+#define CB_SIZE   0x100000              /* 1 MiB command buffer            */
+#define HOST_SIZE (32 * 1024 * 1024)    /* RSX shared IO memory            */
+
+static gcmContextData *g_ctx;
+static void *g_host;
+static fbBuffer g_buffers[FB_MAX_BUFFERS];
+
+static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)
+{
+    u32 pitch = (u32)width * sizeof(u32);
+    u32 size = pitch * (u32)height;
+
+    b->ptr = (u32 *)rsxMemalign(64, size);
+    if (b->ptr == NULL)
+        return -1;
+
+    if (rsxAddressToOffset(b->ptr, &b->offset) != 0)
+        goto fail;
+
+    if (gcmSetDisplayBuffer((u8)id, b->offset, pitch, width, height) != 0)
+        goto fail;
+
+    b->width = width;
+    b->height = height;
+    b->id = id;
+    return 0;
+
+fail:
+    rsxFree(b->ptr);
+    b->ptr = NULL;
+    return -1;
+}
+
+int fb_init(u16 *width, u16 *height)
+{
+    videoState state;
+    videoConfiguration config;
+    videoResolution resolution;
+    int i;
+
+    memset(g_buffers, 0, sizeof(g_buffers));
+
+    g_host = memalign(1024 * 1024, HOST_SIZE);
+    if (g_host == NULL) {
+        printf("fb: host memory allocation failed\n");
+        return -1;
+    }
+
+    if (rsxInit(&g_ctx, CB_SIZE, HOST_SIZE, g_host) != 0 || g_ctx == NULL) {
+        printf("fb: rsxInit failed\n");
+        goto fail;
+    }
+
+    if (videoGetState(VIDEO_PRIMARY, 0, &state) != 0) {
+        printf("fb: videoGetState failed\n");
+        goto fail;
+    }
+
+    if (videoGetResolution(state.displayMode.resolution, &resolution) != 0) {
+        printf("fb: videoGetResolution failed\n");
+        goto fail;
+    }
+
+    memset(&config, 0, sizeof(config));
+    config.resolution = state.displayMode.resolution;
+    config.format = VIDEO_BUFFER_FORMAT_XRGB;
+    config.pitch = (u32)resolution.width * sizeof(u32);
+    config.aspect = state.displayMode.aspect;
+
+    if (videoConfigure(VIDEO_PRIMARY, &config, NULL, 0) != 0) {
+        printf("fb: videoConfigure failed\n");
+        goto fail;
+    }
+
+    /* Re-read the mode: the video system may have adjusted it. */
+    if (videoGetState(VIDEO_PRIMARY, 0, &state) != 0 ||
+        videoGetResolution(state.displayMode.resolution, &resolution) != 0) {
+        printf("fb: video mode re-read failed\n");
+        goto fail;
+    }
+
+    gcmSetFlipMode(GCM_FLIP_VSYNC);
+    gcmResetFlipStatus();
+
+    for (i = 0; i < FB_MAX_BUFFERS; i++) {
+        if (make_buffer(&g_buffers[i], resolution.width, resolution.height, i) != 0) {
+            printf("fb: display buffer %d allocation failed\n", i);
+            goto fail;
+        }
+    }
+
+    if (width != NULL)
+        *width = resolution.width;
+    if (height != NULL)
+        *height = resolution.height;
+
+    printf("fb: %ux%u XRGB, %d buffers\n", resolution.width, resolution.height,
+           FB_MAX_BUFFERS);
+    return 0;
+
+fail:
+    fb_shutdown();
+    return -1;
+}
+
+u32 *fb_buffer_ptr(int index)
+{
+    if (index < 0 || index >= FB_MAX_BUFFERS)
+        return NULL;
+    return g_buffers[index].ptr;
+}
+
+/* Wait until no flip is pending. max_us == 0 waits indefinitely; otherwise
+ * returns -1 after max_us microseconds. */
+static int wait_flip(u32 max_us)
+{
+    u32 waited = 0;
+
+    while (gcmGetFlipStatus() != 0) {
+        if (max_us != 0 && waited >= max_us)
+            return -1;
+        usleep(200);
+        waited += 200;
+    }
+
+    gcmResetFlipStatus();
+    return 0;
+}
+
+void fb_wait(void)
+{
+    (void)wait_flip(0);
+}
+
+void fb_present(int index)
+{
+    if (g_ctx == NULL || index < 0 || index >= FB_MAX_BUFFERS)
+        return;
+
+    if (gcmSetFlip(g_ctx, (u8)g_buffers[index].id) == 0) {
+        rsxFlushBuffer(g_ctx);
+        /* Keep the RSX busy until the flip completes so the buffer we are
+         * about to draw into is not the one being scanned out. */
+        gcmSetWaitFlip(g_ctx);
+    }
+}
+
+void fb_shutdown(void)
+{
+    int i;
+
+    /* The RSX may still be scanning out a buffer that was just flipped:
+     * wait for it before releasing display memory, but never hang here. */
+    if (g_ctx != NULL)
+        (void)wait_flip(1000000);
+
+    for (i = 0; i < FB_MAX_BUFFERS; i++) {
+        if (g_buffers[i].ptr != NULL) {
+            rsxFree(g_buffers[i].ptr);
+            g_buffers[i].ptr = NULL;
+        }
+    }
+
+    if (g_ctx != NULL) {
+        rsxFinish(g_ctx, 1);
+        g_ctx = NULL;
+    }
+
+    if (g_host != NULL) {
+        free(g_host);
+        g_host = NULL;
+    }
+}
