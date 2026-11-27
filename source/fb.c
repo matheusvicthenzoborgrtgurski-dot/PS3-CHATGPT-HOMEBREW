@@ -28,7 +28,28 @@
 static gcmContextData *g_ctx;
 static void *g_host;
 static fbBuffer g_buffers[FB_MAX_BUFFERS];
+/* FreeType runtime initialization test. */
+int fb_freetype_test(void)
+{
+    FT_Library library;
+    FT_Int major = 0, minor = 0, patch = 0;
+    FT_Error error;
 
+    error = FT_Init_FreeType(&library);
+
+    if (error != 0) {
+        printf("freetype: initialization failed (%d)\n", (int)error);
+        return -1;
+    }
+
+    FT_Library_Version(library, &major, &minor, &patch);
+
+    printf("freetype: runtime ready, version %d.%d.%d\n",
+           (int)major, (int)minor, (int)patch);
+
+    FT_Done_FreeType(library);
+    return 0;
+}
 static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)
 {
     u32 pitch = (u32)width * sizeof(u32);
