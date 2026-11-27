@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <lv2/systime.h>
 
 #include <ppu-types.h>
 #include <io/pad.h>
@@ -460,6 +461,8 @@ int main(void)
     u16 width = 0, height = 0;
     unsigned frame = 0;
     int current = 0;
+    u64 credits_start = 0;
+    int show_credits = 1;
 
     if (fb_init(&width, &height) != 0) {
         printf("PS3 CHATGPT: framebuffer init failed\n");
