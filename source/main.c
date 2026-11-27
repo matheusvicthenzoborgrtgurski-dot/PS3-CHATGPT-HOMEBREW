@@ -278,7 +278,19 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
 
     draw_text(c, center - text_width(tagline, scale) / 2,
               y, scale, COL_WHITE, tagline);
+    {
+    const char *ft_status = freetype_ok
+        ? "FREETYPE RUNTIME OK"
+        : "FREETYPE TEST FAILED";
 
+    u32 ft_color = freetype_ok ? COL_GREEN : COL_AMBER;
+    int ft_scale = scale > 2 ? 2 : scale;
+
+    y += 12 * scale;
+
+    draw_text(c, center - text_width(ft_status, ft_scale) / 2,
+              y, ft_scale, ft_color, ft_status);
+    }
     if (blink)
         fill_rect(c, center - 3 * scale, c->height - 70,
                   6 * scale, 3 * scale, COL_CYAN);
