@@ -22,7 +22,8 @@ typedef struct {
 /* Initialise the RSX, configure XRGB output and allocate both display
  * buffers. Returns 0 on success and reports the active resolution. */
 int fb_init(u16 *width, u16 *height);
-
+/* Verify that FreeType initializes correctly at runtime. */
+int fb_freetype_test(void);
 /* Pixels of one of the two buffers (index 0 or 1). */
 u32 *fb_buffer_ptr(int index);
 
