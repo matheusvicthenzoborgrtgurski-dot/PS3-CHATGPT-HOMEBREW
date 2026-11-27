@@ -419,14 +419,12 @@ int main(void)
     if (register_sysutil_callback() != 0)
         printf("PS3 CHATGPT: sysutil callback unavailable, XMB quit will not be handled\n");
 
-    fb_wait();
-    {
+        {
         Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
         render(&canvas, 0);
     }
     fb_present(0);
     current = 1;
-
     while (g_running) {
         Canvas canvas = { fb_buffer_ptr(current), (int)width, (int)height };
 
