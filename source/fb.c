@@ -31,36 +31,41 @@ static FT_Face g_ft_face = NULL;
 static gcmContextData *g_ctx;
 static void *g_host;
 static fbBuffer g_buffers[FB_MAX_BUFFERS];
-/* FreeType font loading test. */
+
+/* Initialize and keep the FreeType font loaded. */
 int fb_freetype_test(const char *font_path)
 {
-    FT_Library library;
-    FT_Face face;
     FT_Error error;
 
-    error = FT_Init_FreeType(&library);
-
-    if (error != 0) {
-        printf("freetype: initialization failed (%d)\n", (int)error);
-        return -1;
+    if (g_ft_face != NULL) {
+        FT_Done_Face(g_ft_face);
+        g_ft_face = NULL;
     }
 
-    error = FT_New_Face(library, font_path, 0, &face);
+    if (g_ft_library == NULL) {
+        error = FT_Init_FreeType(&g_ft_library);
+
+        if (error != 0) {
+            printf("freetype: initialization failed (%d)\n",
+                   (int)error);
+            return -1;
+        }
+    }
+
+    error = FT_New_Face(g_ft_library, font_path, 0, &g_ft_face);
 
     if (error != 0) {
         printf("freetype: font load failed (%d)\n", (int)error);
-        FT_Done_FreeType(library);
         return -1;
     }
 
     printf("freetype: font loaded: %s\n",
-           face->family_name ? face->family_name : "Unknown");
-
-    FT_Done_Face(face);
-    FT_Done_FreeType(library);
+           g_ft_face->family_name ?
+           g_ft_face->family_name : "Unknown");
 
     return 0;
 }
+
 static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)
 {
     u32 pitch = (u32)width * sizeof(u32);
