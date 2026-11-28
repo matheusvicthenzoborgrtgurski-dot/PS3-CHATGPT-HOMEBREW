@@ -47,6 +47,12 @@ static int g_exit_countdown = 0;
 /* Interface navigation */
 static int g_screen = 0;       /* 0 = chat, 1 = menu */
 static int g_selected_item = 0;
+/* Previous controller state */
+static int g_prev_up = 0;
+static int g_prev_down = 0;
+static int g_prev_left = 0;
+static int g_prev_right = 0;
+static int g_prev_x = 0;
 
 typedef struct {
     u32 *pixels;
