@@ -222,6 +222,16 @@ static void canvas_clip(Canvas *c, int x, int y, int w, int h)
         c->clip_y1 = c->clip_y0;
 }
 
+/* Avoid expensive component work when a dirty repaint cannot touch it.
+ * Pixel clipping alone still runs text shaping and message layout. */
+static int canvas_intersects(const Canvas *c, int x, int y, int w, int h)
+{
+    if (w <= 0 || h <= 0)
+        return 0;
+    return x < c->clip_x1 && x + w > c->clip_x0 &&
+           y < c->clip_y1 && y + h > c->clip_y0;
+}
+
 static inline void put_pixel(Canvas *c, int x, int y, u32 color)
 {
     if (x < c->clip_x0 || x >= c->clip_x1 || y < c->clip_y0 ||
@@ -2206,14 +2216,21 @@ static void render_scene(Canvas *c, const Layout *l, AppState *app,
         { 'X', COL_CYAN, "Selecionar" },
         { 'O', COL_AMBER, "Voltar" },
         { 'S', COL_PURPLE_HI, "Sugerir" },
-        { 'T', COL_GREEN, "Configura\u00e7\u00f5es" }
+        { 'T', COL_GREEN, "Configurações" }
     };
     static const Hint CHAT_HINTS[] = {
         { 'X', COL_CYAN, "Selecionar" },
         { 'O', COL_AMBER, "Voltar" },
         { 'S', COL_PURPLE_HI, "Limpar" },
-        { 'T', COL_GREEN, "Sugest\u00f5es" }
+        { 'T', COL_GREEN, "Sugestões" }
     };
+    int header_hit;
+    int sidebar_hit;
+    int footer_hit;
+    int main_h = l->h - l->footer_h - l->margin - l->panel_y;
+    int welcome_h = l->item_h * 3 / 2;
+    int welcome_y = l->h - l->footer_h - l->margin - welcome_h;
+    int welcome_hit;
     char kb_status[40];
 
     if (g_layout_gen != width * 4096 + height) {
@@ -2233,34 +2250,78 @@ static void render_scene(Canvas *c, const Layout *l, AppState *app,
     fill_background(c);
     draw_corner_ticks(c, l, COL_PANEL);
 
-    snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
-             input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
+    header_hit = canvas_intersects(c, 0, 0, l->w, l->header_h + 2);
+    sidebar_hit = canvas_intersects(c, l->side_x - 4, l->side_y - 4,
+                                    l->side_w + 8,
+                                    3 * (l->item_h + l->item_gap) +
+                                    l->item_h + 8);
+    footer_hit = canvas_intersects(c, l->margin, l->h - l->footer_h,
+                                   l->w - 2 * l->margin, l->footer_h);
+    welcome_hit = canvas_intersects(c, l->side_x, welcome_y,
+                                    l->side_w, welcome_h);
 
     if (app->screen == SCREEN_MENU) {
-        draw_header(c, l, "POWERED BY CHATGPT", circle_progress);
-        draw_sidebar(c, l, app);
-        draw_welcome_box(c, l);
-        draw_menu_hero(c, l);
-        draw_footer(c, l, MENU_HINTS, 4, kb_status,
-                    input_keyboard_connected());
+        if (header_hit)
+            draw_header(c, l, "POWERED BY CHATGPT", circle_progress);
+        if (sidebar_hit)
+            draw_sidebar(c, l, app);
+        if (welcome_hit &&
+            welcome_y >= l->side_y + 4 * (l->item_h + l->item_gap))
+            draw_welcome_box(c, l);
+        if (canvas_intersects(c, l->panel_x, l->panel_y,
+                              l->panel_w, main_h))
+            draw_menu_hero(c, l);
+        if (footer_hit) {
+            snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
+                     input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
+            draw_footer(c, l, MENU_HINTS, 4, kb_status,
+                        input_keyboard_connected());
+        }
     } else if (app->screen == SCREEN_SETTINGS) {
-        draw_header(c, l, "CONFIGURA\u00c7\u00d5ES LOCAIS", circle_progress);
-        draw_sidebar(c, l, app);
-        draw_settings(c, l, g_freetype_ok, width, height);
-        draw_footer(c, l, MENU_HINTS, 4, kb_status,
-                    input_keyboard_connected());
+        if (header_hit)
+            draw_header(c, l, "CONFIGURAÇÕES LOCAIS", circle_progress);
+        if (sidebar_hit)
+            draw_sidebar(c, l, app);
+        if (canvas_intersects(c, l->panel_x, l->panel_y,
+                              l->panel_w, main_h))
+            draw_settings(c, l, g_freetype_ok, width, height);
+        if (footer_hit) {
+            snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
+                     input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
+            draw_footer(c, l, MENU_HINTS, 4, kb_status,
+                        input_keyboard_connected());
+        }
     } else {
-        draw_header(c, l, "CONVERSE, PERGUNTE, EXPLORE...",
-                    circle_progress);
-        draw_sidebar(c, l, app);
-        draw_history(c, l, app, l->panel_x, l->panel_y, l->panel_w,
-                     l->input_y - l->panel_y - l->text_small);
-        draw_input(c, l, app, cursor_on);
-        draw_footer(c, l, CHAT_HINTS, 4, kb_status,
-                    input_keyboard_connected());
-
-        if (app->show_suggestions)
-            draw_suggestions(c, l, app);
+        if (header_hit)
+            draw_header(c, l, "CONVERSE, PERGUNTE, EXPLORE...", circle_progress);
+        if (sidebar_hit)
+            draw_sidebar(c, l, app);
+        if (canvas_intersects(c, l->panel_x - 4, l->panel_y - 4,
+                              l->panel_w + 8,
+                              l->input_y - l->panel_y - l->text_small + 8))
+            draw_history(c, l, app, l->panel_x, l->panel_y, l->panel_w,
+                         l->input_y - l->panel_y - l->text_small);
+        if (canvas_intersects(c, l->panel_x - 6, l->input_y - 6,
+                              l->panel_w + 12, l->input_h + 12))
+            draw_input(c, l, app, cursor_on);
+        if (footer_hit) {
+            snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
+                     input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
+            draw_footer(c, l, CHAT_HINTS, 4, kb_status,
+                        input_keyboard_connected());
+        }
+        if (app->show_suggestions) {
+            int sy = l->input_y - l->input_h - 8;
+            int card_h = l->text_body * 2 + l->text_small;
+            int sh = 4 * (card_h + l->text_small) + l->text_title +
+                     l->text_small * 3;
+            sy = clamp_int(sy - sh, l->panel_y, sy - sh);
+            if (sy + sh > l->input_y - 8)
+                sh = l->input_y - 8 - sy;
+            if (canvas_intersects(c, l->panel_x - 4, sy - 4,
+                                  l->panel_w + 8, sh + 8))
+                draw_suggestions(c, l, app);
+        }
     }
 }
 
