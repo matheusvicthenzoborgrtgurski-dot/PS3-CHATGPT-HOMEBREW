@@ -331,43 +331,74 @@ static void draw_segment(Canvas *c, int x0, int y0, int x1, int y1,
     }
 }
 
+#define RING_CACHE_COUNT 12
+
+typedef struct {
+    int radius;
+    int x[360];
+    int y[360];
+} RingCache;
+
+static RingCache g_ring_cache[RING_CACHE_COUNT];
+static unsigned g_ring_cache_next;
+
+static RingCache *ring_cache_get(int radius)
+{
+    unsigned i;
+    RingCache *entry;
+
+    for (i = 0; i < RING_CACHE_COUNT; i++) {
+        if (g_ring_cache[i].radius == radius)
+            return &g_ring_cache[i];
+    }
+
+    entry = &g_ring_cache[g_ring_cache_next++ % RING_CACHE_COUNT];
+    entry->radius = radius;
+    for (i = 0; i < 360; i++) {
+        double a = (double)i * 3.14159265358979323846 / 180.0;
+        entry->x[i] = (int)(cos(a) * radius);
+        entry->y[i] = (int)(sin(a) * radius);
+    }
+    return entry;
+}
+
 static void draw_ring(Canvas *c, int cx, int cy, int radius, int thickness,
                       u32 color)
 {
+    RingCache *points;
     int deg;
 
     if (radius <= 0)
         return;
 
-    for (deg = 0; deg < 360; deg += 1) {
-        double a = (double)deg * 3.14159265358979323846 / 180.0;
-        int x = cx + (int)(cos(a) * radius);
-        int y = cy + (int)(sin(a) * radius);
-
+    points = ring_cache_get(radius);
+    for (deg = 0; deg < 360; deg++) {
+        int x = cx + points->x[deg];
+        int y = cy + points->y[deg];
         fill_rect(c, x - thickness / 2, y - thickness / 2, thickness,
                   thickness, color);
     }
 }
 
-/* Arc from 0 to 'percent' of a full turn, starting at 12 o'clock. */
+/* Progress is expressed in tenths of a percent (0..1000). */
 static void draw_progress_ring(Canvas *c, int cx, int cy, int radius,
-                               int thickness, int percent, u32 color)
+                               int thickness, int progress, u32 color)
 {
+    RingCache *points;
     int total;
     int deg;
 
-    if (percent <= 0 || radius <= 0)
+    if (progress <= 0 || radius <= 0)
         return;
+    if (progress > 1000)
+        progress = 1000;
 
-    if (percent > 100)
-        percent = 100;
-
-    total = percent * 360 / 100;
-    for (deg = 0; deg <= total; deg += 1) {
-        double a = ((double)deg - 90.0) * 3.14159265358979323846 / 180.0;
-        int x = cx + (int)(cos(a) * radius);
-        int y = cy + (int)(sin(a) * radius);
-
+    points = ring_cache_get(radius);
+    total = progress * 360 / 1000;
+    for (deg = 0; deg <= total; deg++) {
+        int index = deg == 360 ? 0 : deg;
+        int x = cx + points->x[index];
+        int y = cy + points->y[index];
         fill_rect(c, x - thickness / 2, y - thickness / 2, thickness,
                   thickness, color);
     }
@@ -1087,7 +1118,7 @@ static void draw_corner_ticks(Canvas *c, const Layout *l, u32 color)
 
 /* Header: wordmark, subtitle and the Circle hold indicator. */
 static void draw_header(Canvas *c, const Layout *l, const char *subtitle,
-                        int circle_percent)
+                        int circle_progress)
 {
     int m = l->margin;
     int box_w = c->width * 300 / 1280;
@@ -1116,17 +1147,18 @@ static void draw_header(Canvas *c, const Layout *l, const char *subtitle,
     ring_cx = box_x + box_h / 2;
     ring_cy = box_y + box_h / 2;
 
-    draw_ring(c, ring_cx, ring_cy, ring_r, 3, COL_PURPLE_DK);
-    draw_progress_ring(c, ring_cx, ring_cy, ring_r, 3, circle_percent,
+    draw_ring(c, ring_cx, ring_cy, ring_r + 3, 1, COL_GLOW);
+    draw_ring(c, ring_cx, ring_cy, ring_r, 4, COL_PURPLE_DK);
+    draw_progress_ring(c, ring_cx, ring_cy, ring_r, 4, circle_progress,
                        COL_PURPLE_HI);
 
-    snprintf(pct, sizeof(pct), "%d%%", circle_percent);
+    snprintf(pct, sizeof(pct), "%d%%", circle_progress / 10);
     {
         int pw = line_width(l->text_tiny, pct);
 
         draw_line(c, ring_cx - pw / 2,
                   ring_cy - l->text_tiny / 2 - 1, l->text_tiny,
-                  circle_percent > 0 ? COL_WHITE : COL_DIM, pct);
+                  circle_progress > 0 ? COL_WHITE : COL_DIM, pct);
     }
 
     {
@@ -1735,8 +1767,8 @@ static void draw_menu_hero(Canvas *c, const Layout *l)
 
     /* Orbit rings around the mark. */
     draw_ring(c, cx, cy, r + h / 16, 2, COL_PURPLE_DK);
-    draw_progress_ring(c, cx, cy, r + h / 16, 3, 62, COL_PURPLE);
-    draw_progress_ring(c, cx, cy, r + h / 16, 3, 12, COL_PURPLE_HI);
+    draw_progress_ring(c, cx, cy, r + h / 16, 3, 620, COL_PURPLE);
+    draw_progress_ring(c, cx, cy, r + h / 16, 3, 120, COL_PURPLE_HI);
 
     /* Stylised mark: three interlocking rings around a core. */
     {
@@ -1894,11 +1926,30 @@ static void draw_credits(Canvas *c, const Layout *l, unsigned frame,
                   3 * scale, COL_CYAN);
 }
 
+static void draw_mouse_cursor(Canvas *c, int x, int y)
+{
+    int row;
+
+    /* White arrow with a dark outline and a small purple edge. */
+    for (row = 0; row <= 12; row++)
+        fill_rect(c, x, y + row, row + 1, 1, COL_WHITE);
+    for (row = 13; row <= 20; row++)
+        fill_rect(c, x + 5, y + row, 5, 1, COL_WHITE);
+
+    draw_segment(c, x, y, x + 13, y + 13, 2, COL_PURPLE_DK);
+    draw_segment(c, x + 13, y + 13, x + 9, y + 14, 2, COL_PURPLE_DK);
+    draw_segment(c, x + 9, y + 14, x + 13, y + 21, 2, COL_PURPLE_DK);
+    draw_segment(c, x + 13, y + 21, x + 8, y + 23, 2, COL_PURPLE_DK);
+    draw_segment(c, x + 8, y + 23, x + 4, y + 15, 2, COL_PURPLE_DK);
+    draw_segment(c, x + 4, y + 15, x, y + 12, 2, COL_PURPLE_DK);
+    draw_segment(c, x, y + 12, x, y, 2, COL_PURPLE_HI);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Scene                                                                     */
 /* ------------------------------------------------------------------------- */
 static void render_scene(Canvas *c, const Layout *l, AppState *app,
-                         unsigned frame, int cursor_on, int circle_percent,
+                         unsigned frame, int cursor_on, int circle_progress,
                          u16 width, u16 height)
 {
     static const Hint MENU_HINTS[] = {
@@ -1936,21 +1987,21 @@ static void render_scene(Canvas *c, const Layout *l, AppState *app,
              input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
 
     if (app->screen == SCREEN_MENU) {
-        draw_header(c, l, "POWERED BY CHATGPT", circle_percent);
+        draw_header(c, l, "POWERED BY CHATGPT", circle_progress);
         draw_sidebar(c, l, app);
         draw_welcome_box(c, l);
         draw_menu_hero(c, l);
         draw_footer(c, l, MENU_HINTS, 4, kb_status,
                     input_keyboard_connected());
     } else if (app->screen == SCREEN_SETTINGS) {
-        draw_header(c, l, "CONFIGURA\u00c7\u00d5ES LOCAIS", circle_percent);
+        draw_header(c, l, "CONFIGURA\u00c7\u00d5ES LOCAIS", circle_progress);
         draw_sidebar(c, l, app);
         draw_settings(c, l, g_freetype_ok, width, height);
         draw_footer(c, l, MENU_HINTS, 4, kb_status,
                     input_keyboard_connected());
     } else {
         draw_header(c, l, "CONVERSE, PERGUNTE, EXPLORE...",
-                    circle_percent);
+                    circle_progress);
         draw_sidebar(c, l, app);
         draw_history(c, l, app, l->panel_x, l->panel_y, l->panel_w,
                      l->input_y - l->panel_y - l->text_small);
@@ -2206,6 +2257,25 @@ static Rect region_input(const Layout *l)
                      l->input_h + 12);
 }
 
+static Rect region_suggestions(const Layout *l)
+{
+    int y = l->input_y - l->input_h - 8;
+    int card_h = l->text_body * 2 + l->text_small;
+    int h = 4 * (card_h + l->text_small) + l->text_title +
+            l->text_small * 3;
+
+    y = clamp_int(y - h, l->panel_y, y - h);
+    if (y + h > l->input_y - 8)
+        h = l->input_y - 8 - y;
+
+    return rect_make(l->panel_x - 4, y - 4, l->panel_w + 8, h + 8);
+}
+
+static Rect region_mouse_cursor(int x, int y)
+{
+    return rect_make(x - 3, y - 3, 22, 26);
+}
+
 /* Which part of the screen an event can change. Anything not listed here
  * falls back to a full repaint, which is always correct, just slower. */
 static Rect dirty_for_event(const AppState *app, const InputEvent *ev,
@@ -2227,8 +2297,14 @@ static Rect dirty_for_event(const AppState *app, const InputEvent *ev,
         }
     }
 
-    if (app->screen != SCREEN_CHAT || app->show_suggestions)
+    if (app->screen != SCREEN_CHAT)
         return full;
+
+    if (app->show_suggestions) {
+        if (ev->type == EV_UP || ev->type == EV_DOWN)
+            return region_suggestions(l);
+        return full;
+    }
 
     switch (ev->type) {
     case EV_TEXT:
@@ -2257,7 +2333,8 @@ static Rect dirty_for_event(const AppState *app, const InputEvent *ev,
  * into the buffer that was just released, so both stay identical and the next
  * partial repaint starts from a correct picture on either of them. */
 static void paint(AppState *app, const Layout *l, Rect area, unsigned frame,
-                  int cursor_on, int circle_percent, int width, int height)
+                  int cursor_on, int circle_progress, int mouse_x, int mouse_y,
+                  int mouse_visible, int width, int height)
 {
     Canvas c;
     int back = g_current_buffer;
@@ -2286,8 +2363,10 @@ static void paint(AppState *app, const Layout *l, Rect area, unsigned frame,
 
     canvas_begin(&c, back, width, height);
     canvas_clip(&c, area.x, area.y, area.w, area.h);
-    render_scene(&c, l, app, frame, cursor_on, circle_percent,
+    render_scene(&c, l, app, frame, cursor_on, circle_progress,
                  (u16)width, (u16)height);
+    if (mouse_visible)
+        draw_mouse_cursor(&c, mouse_x, mouse_y);
 
     fb_present(back);
     g_have_presented = 1;
@@ -2398,6 +2477,10 @@ int main(void)
     int hold_credits = 0;
     int cursor_on = 0;
     int last_circle = -1;
+    u64 last_circle_draw = 0;
+    int last_mouse_x = -1;
+    int last_mouse_y = -1;
+    int last_mouse_visible = 0;
     int last_kb = -1;
     int last_pad = -1;
     int rc;
@@ -2449,16 +2532,18 @@ int main(void)
      * same picture because paint() mirrors the rectangle it drew. */
     g_current_buffer = 0;
     paint(&app, &layout, region_full((int)width, (int)height), frame, 0, 0,
-          (int)width, (int)height);
+          0, 0, 0, (int)width, (int)height);
     frame++;
     boot_log("boot: first frame presented");
 
     /* The keyboard comes up only after the UI is on screen, and never aborts
      * startup: without a keyboard the application stays usable with the pad. */
     input_init_keyboard();
-    boot_log("boot: keyboard step complete");
+    input_init_mouse((int)width, (int)height);
+    boot_log("boot: keyboard and mouse steps complete");
 
-    last_circle = input_circle_percent();
+    last_circle = input_circle_progress();
+    last_circle_draw = (u64)sysGetSystemTime();
     last_kb = input_keyboard_connected();
     last_pad = input_pad_connected();
 
@@ -2470,7 +2555,10 @@ int main(void)
         Screen screen_before;
         u64 now;
         int blink;
-        int percent;
+        int progress;
+    int mouse_x;
+    int mouse_y;
+    int mouse_visible;
 
         sysUtilCheckCallback();
 
@@ -2522,10 +2610,29 @@ int main(void)
                 dirty = rect_union(dirty, region_input(&layout));
         }
 
-        percent = input_circle_percent();
-        if (percent != last_circle) {
-            last_circle = percent;
+        progress = input_circle_progress();
+        if (progress != last_circle &&
+            (progress == 0 || now - last_circle_draw >= 16667ULL)) {
+            last_circle = progress;
+            last_circle_draw = now;
             dirty = rect_union(dirty, region_header(&layout));
+        }
+
+        mouse_visible = input_mouse_connected();
+        mouse_x = input_mouse_x();
+        mouse_y = input_mouse_y();
+        if (input_mouse_take_moved() ||
+            mouse_visible != last_mouse_visible ||
+            mouse_x != last_mouse_x || mouse_y != last_mouse_y) {
+            if (last_mouse_visible)
+                dirty = rect_union(dirty,
+                                   region_mouse_cursor(last_mouse_x,
+                                                       last_mouse_y));
+            if (mouse_visible)
+                dirty = rect_union(dirty, region_mouse_cursor(mouse_x, mouse_y));
+            last_mouse_visible = mouse_visible;
+            last_mouse_x = mouse_x;
+            last_mouse_y = mouse_y;
         }
 
         if (input_keyboard_connected() != last_kb ||
@@ -2540,8 +2647,8 @@ int main(void)
             if ((long)dirty.w * dirty.h > (long)width * height / 2)
                 dirty = region_full((int)width, (int)height);
 
-            paint(&app, &layout, dirty, frame, cursor_on, percent,
-                  (int)width, (int)height);
+            paint(&app, &layout, dirty, frame, cursor_on, progress,
+                  mouse_x, mouse_y, mouse_visible, (int)width, (int)height);
             frame++;
         } else {
             /* Idle: no drawing, no flip and a short sleep instead of a busy
