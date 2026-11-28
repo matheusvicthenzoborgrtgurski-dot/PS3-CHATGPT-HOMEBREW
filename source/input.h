@@ -33,12 +33,15 @@ typedef enum {
     EV_SCROLL_UP,
     EV_SCROLL_DOWN,
     EV_PAGE_UP,
-    EV_PAGE_DOWN
+    EV_PAGE_DOWN,
+    EV_MOUSE_CLICK
 } InputEventType;
 
 typedef struct {
     InputEventType type;
     u32 codepoint;
+    int x;
+    int y;
 } InputEvent;
 
 /* Initialise the pad library. Never fails hard: a missing pad simply reports
