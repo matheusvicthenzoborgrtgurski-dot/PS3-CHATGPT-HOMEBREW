@@ -39,6 +39,12 @@
  * padData arrays are MAX_PADS (127) entries wide. */
 #define PAD_PORTS     7
 
+/* Controller navigation and Circle hold-to-exit */
+static int g_circle_was_pressed = 0;
+static int g_circle_back_pending = 0;
+static u64 g_circle_press_start = 0;
+static int g_exit_countdown = 0;
+
 typedef struct {
     u32 *pixels;
     int width;
