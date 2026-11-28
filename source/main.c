@@ -1336,11 +1336,93 @@ static void draw_footer(Canvas *c, const Layout *l, const Hint *hints,
 /* ------------------------------------------------------------------------- */
 /* Sidebar                                                                   */
 /* ------------------------------------------------------------------------- */
+#define UI_ICON_W 12
+#define UI_ICON_H 12
+#define UI_ICON_COUNT 4
+
+/* Small monochrome icon atlas loaded once from USRDIR. Each row is a 12-bit
+ * mask; drawing scales horizontal runs, avoiding per-frame image decoding. */
+static unsigned short g_ui_icon_bits[UI_ICON_COUNT][UI_ICON_H];
+static int g_ui_icons_loaded;
+
+static int load_ui_icon_atlas(void)
+{
+    FILE *fp;
+    char line[32];
+    int width, height, count;
+    int i, y, x;
+
+    fp = fopen("/dev_hdd0/game/CHATGPT01/USRDIR/ui/icons.txt", "r");
+    if (fp == NULL)
+        return -1;
+
+    if (fgets(line, sizeof(line), fp) == NULL ||
+        strncmp(line, "PS3UI1", 6) != 0 ||
+        fscanf(fp, "%d %d %d", &width, &height, &count) != 3 ||
+        width != UI_ICON_W || height != UI_ICON_H ||
+        count != UI_ICON_COUNT) {
+        fclose(fp);
+        return -1;
+    }
+    (void)fgetc(fp); /* consume the header newline */
+
+    for (i = 0; i < UI_ICON_COUNT; i++) {
+        for (y = 0; y < UI_ICON_H; y++) {
+            if (fgets(line, sizeof(line), fp) == NULL) {
+                fclose(fp);
+                return -1;
+            }
+            for (x = 0; x < UI_ICON_W; x++) {
+                if (line[x] != '0' && line[x] != '1') {
+                    fclose(fp);
+                    return -1;
+                }
+                if (line[x] == '1')
+                    g_ui_icon_bits[i][y] |=
+                        (unsigned short)(1u << (UI_ICON_W - 1 - x));
+            }
+        }
+    }
+
+    fclose(fp);
+    g_ui_icons_loaded = 1;
+    return 0;
+}
+
 static void draw_icon(Canvas *c, int x, int y, int size, int index,
                       u32 color)
 {
     int cx = x + size / 2;
     int cy = y + size / 2;
+
+    if (g_ui_icons_loaded && index >= 0 && index < UI_ICON_COUNT &&
+        size >= UI_ICON_W) {
+        int sy;
+        for (sy = 0; sy < UI_ICON_H; sy++) {
+            unsigned short bits = g_ui_icon_bits[index][sy];
+            int dy0 = y + (sy * size) / UI_ICON_H;
+            int dy1 = y + ((sy + 1) * size) / UI_ICON_H;
+            int sx = 0;
+
+            while (sx < UI_ICON_W) {
+                int run_start;
+                int dx0, dx1;
+                while (sx < UI_ICON_W &&
+                       !(bits & (1u << (UI_ICON_W - 1 - sx))))
+                    sx++;
+                run_start = sx;
+                while (sx < UI_ICON_W &&
+                       (bits & (1u << (UI_ICON_W - 1 - sx))))
+                    sx++;
+                if (sx > run_start) {
+                    dx0 = x + (run_start * size) / UI_ICON_W;
+                    dx1 = x + (sx * size) / UI_ICON_W;
+                    fill_rect(c, dx0, dy0, dx1 - dx0, dy1 - dy0, color);
+                }
+            }
+        }
+        return;
+    }
 
     if (index == 0) {
         /* chat bubble: outline with a tail */
@@ -2592,6 +2674,11 @@ int main(void)
     g_font_ready = g_freetype_ok;
     printf("PS3 CHATGPT: freetype rc=%d (%s)\n", rc,
            g_freetype_ok ? "Inter loaded" : "bitmap fallback");
+    fflush(stdout);
+
+    rc = load_ui_icon_atlas();
+    printf("PS3 CHATGPT: UI icon atlas %s\n",
+           rc == 0 ? "loaded" : "not found - vector fallback");
     fflush(stdout);
 
     compute_layout(&layout, (int)width, (int)height);
