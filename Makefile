@@ -26,6 +26,7 @@ CONTENTID := UP0001-$(APPID)_00-0000000000000000
 ICON0     := data/ICON0.PNG
 SFOXML    := data/sfo.xml
 BUILDDIR  := build
+PKGFILES  := package_files
 
 #---------------------------------------------------------------------------------
 # Sources
