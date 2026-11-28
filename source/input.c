@@ -488,8 +488,11 @@ void input_pause(void)
 {
     g_circle_active = 0;
     g_circle_percent = 0;
+    g_circle_progress = 0;
     g_circle_start = 0;
     memset(g_pad_latch, 0, sizeof(g_pad_latch));
+    if (g_mouse_ready)
+        (void)ioMouseClearBuf(0);
 }
 
 int input_poll(InputEvent *events, int max)
