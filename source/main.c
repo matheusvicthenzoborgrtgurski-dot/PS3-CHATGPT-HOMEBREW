@@ -2339,6 +2339,17 @@ static void open_chat(AppState *app, int scroll_top)
     app->scroll = scroll_top ? (1 << 28) : 0;
 }
 
+/* Start a genuinely new conversation instead of reopening the old history. */
+static void start_new_chat(AppState *app)
+{
+    app->message_count = 0;
+    input_clear(app);
+    app->scroll = 0;
+    app->show_suggestions = 0;
+    app->suggestion_index = 0;
+    open_chat(app, 0);
+}
+
 static void handle_event(AppState *app, const InputEvent *ev)
 {
     switch (app->screen) {
@@ -2364,7 +2375,7 @@ static void handle_event(AppState *app, const InputEvent *ev)
         case EV_CONFIRM:
             switch (app->menu_index) {
             case 0:
-                open_chat(app, 0);
+                start_new_chat(app);
                 break;
             case 1:
                 open_chat(app, 1);
