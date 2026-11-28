@@ -739,13 +739,70 @@ static int utf8_count(const char *s)
 /* ------------------------------------------------------------------------- */
 /* Background                                                                */
 /* ------------------------------------------------------------------------- */
-/* The gradient colour is computed once per row, not per pixel, and the row is
- * then stored in a tight loop. Combined with drawing only when something
- * changed, no full-screen pass runs while the UI is idle. */
+/* A pre-rendered RGB565 texture is loaded once at startup. Only the clipped
+ * repaint area is converted to the XRGB framebuffer, so idle frames do no
+ * work and mouse/input partial repaints stay bounded. */
+#define UI_BG_WIDTH  1280
+#define UI_BG_HEIGHT 720
+#define UI_BG_PATH "/dev_hdd0/game/CHATGPT01/USRDIR/ui/ps3chatgpt_background_1280x720_rgb565.raw"
+
+static unsigned char *g_background_rgb565;
+
+static int load_ui_background(void)
+{
+    FILE *file;
+    size_t bytes = (size_t)UI_BG_WIDTH * UI_BG_HEIGHT * 2;
+    unsigned char *pixels = (unsigned char *)malloc(bytes);
+
+    if (pixels == NULL)
+        return -1;
+
+    file = fopen(UI_BG_PATH, "rb");
+    if (file == NULL) {
+        free(pixels);
+        return -1;
+    }
+
+    if (fread(pixels, 1, bytes, file) != bytes) {
+        fclose(file);
+        free(pixels);
+        return -1;
+    }
+
+    fclose(file);
+    g_background_rgb565 = pixels;
+    return 0;
+}
+
 static void fill_background(Canvas *c)
 {
     int y, x;
 
+    if (g_background_rgb565 != NULL) {
+        for (y = c->clip_y0; y < c->clip_y1; y++) {
+            int sy = (int)((long)y * UI_BG_HEIGHT / c->height);
+            u32 *row = c->pixels + (size_t)y * c->width;
+            const unsigned char *src =
+                g_background_rgb565 + (size_t)sy * UI_BG_WIDTH * 2;
+
+            for (x = c->clip_x0; x < c->clip_x1; x++) {
+                int sx = (int)((long)x * UI_BG_WIDTH / c->width);
+                size_t pos = (size_t)sx * 2;
+                u16 pixel = (u16)(src[pos] | ((u16)src[pos + 1] << 8));
+                u32 r = (pixel >> 11) & 0x1F;
+                u32 g = (pixel >> 5) & 0x3F;
+                u32 b = pixel & 0x1F;
+
+                r = (r << 3) | (r >> 2);
+                g = (g << 2) | (g >> 4);
+                b = (b << 3) | (b >> 2);
+                row[x] = (r << 16) | (g << 8) | b;
+            }
+        }
+        return;
+    }
+
+    /* Safe fallback if the texture is missing or cannot be read. */
     for (y = c->clip_y0; y < c->clip_y1; y++) {
         int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
         int r = 4 + (t * 9) / 255;
@@ -2668,6 +2725,11 @@ int main(void)
 
     boot_log("boot: framebuffer ready");
 
+    rc = load_ui_background();
+    printf("PS3 CHATGPT: UI background %s\\n",
+           rc == 0 ? "loaded" : "not found - gradient fallback");
+    fflush(stdout);
+
     rc = fb_freetype_test(
         "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf");
     g_freetype_ok = (rc == 0);
@@ -2933,6 +2995,8 @@ int main(void)
 
     input_shutdown();
     fb_shutdown();
+    free(g_background_rgb565);
+    g_background_rgb565 = NULL;
 
     printf("PS3 CHATGPT: exiting\n");
     fflush(stdout);
