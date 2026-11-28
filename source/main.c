@@ -44,6 +44,9 @@ static int g_circle_was_pressed = 0;
 static int g_circle_back_pending = 0;
 static u64 g_circle_press_start = 0;
 static int g_exit_countdown = 0;
+/* Interface navigation */
+static int g_screen = 0;       /* 0 = chat, 1 = menu */
+static int g_selected_item = 0;
 
 typedef struct {
     u32 *pixels;
