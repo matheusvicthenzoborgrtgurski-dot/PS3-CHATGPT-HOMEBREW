@@ -187,6 +187,93 @@ static void draw_sidebar(Canvas *c)
     draw_line(c, margin * 2, c->height * 84 / 100,
               text_size, COL_DIM, "HELP & UPDATES");
 }
+static void draw_chat_area(Canvas *c, unsigned frame)
+{
+    int sidebar_w = c->width / 4;
+    int margin = c->width / 40;
+    int x = sidebar_w + margin;
+    int area_w = c->width - x - margin;
+    int small = c->height / 360;
+    int text_size;
+    int panel_y;
+    int input_y;
+
+    if (small < 1)
+        small = 1;
+
+    text_size = FONT_UNIT * small;
+
+    /* Main chat background */
+    draw_panel(c, x, margin, area_w,
+               c->height - margin * 2,
+               COL_PANEL, COL_BG_B);
+
+    /* Header */
+    draw_line(c, x + margin, margin * 2,
+              text_size, COL_WHITE, "PS3 CHATGPT");
+
+    draw_line(c, x + margin, margin * 2 + text_size * 2,
+              text_size / 2 + 1, COL_GREEN, "AI ASSISTANT READY");
+
+    /* Welcome section */
+    panel_y = c->height / 4;
+
+    draw_line_centered(c, panel_y, text_size * 2,
+                       COL_WHITE, "WELCOME TO PS3 CHATGPT");
+
+    draw_line_centered(c, panel_y + text_size * 3,
+                       text_size, COL_DIM,
+                       "YOUR AI CONVERSATION SPACE");
+
+    /* Suggestion cards */
+    {
+        int gap = margin / 2;
+        int card_w = (area_w - margin * 2 - gap * 2) / 3;
+        int card_y = c->height / 2;
+        int card_h = c->height / 7;
+        int i;
+
+        for (i = 0; i < 3; i++) {
+            int card_x = x + margin + i * (card_w + gap);
+
+            draw_panel(c, card_x, card_y, card_w, card_h,
+                       COL_GLOW, COL_PANEL);
+        }
+
+        draw_line(c, x + margin * 2, card_y + text_size,
+                  text_size, COL_CYAN, "EXPLAIN CODE");
+
+        draw_line(c, x + margin * 2 + card_w + gap,
+                  card_y + text_size, text_size,
+                  COL_CYAN, "PLAN A PROJECT");
+
+        draw_line(c, x + margin * 2 + (card_w + gap) * 2,
+                  card_y + text_size, text_size,
+                  COL_CYAN, "ASK ANYTHING");
+    }
+
+    /* Message input panel */
+    input_y = c->height - c->height / 5 - margin;
+
+    draw_panel(c, x + margin, input_y,
+               area_w - margin * 2, c->height / 7,
+               COL_GLOW, COL_PANEL);
+
+    draw_line(c, x + margin * 2,
+              input_y + text_size, text_size,
+              COL_DIM, "TYPE YOUR MESSAGE...");
+
+    draw_line(c, x + margin * 2,
+              input_y + c->height / 10, text_size,
+              COL_CYAN, "X: SELECT");
+
+    /* Animated cursor */
+    if ((frame / 30) % 2 == 0) {
+        fill_rect(c, x + margin * 2,
+                  input_y + text_size * 2,
+                  text_size / 2, 2, COL_CYAN);
+    }
+}
 /* A 5x7 glyph rendered as scale x scale blocks per font pixel. */
 static void draw_glyph(Canvas *c, int x, int y, int scale, u32 color, int glyph)
 {
