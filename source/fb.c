@@ -387,7 +387,9 @@ void fb_shutdown(void)
     if (g_host != NULL) {
         free(g_host);
         g_host = NULL;
-            /* Release FreeType resources. */
+    }
+
+    /* Release FreeType resources. */
     if (g_ft_face != NULL) {
         FT_Done_Face(g_ft_face);
         g_ft_face = NULL;
@@ -396,6 +398,5 @@ void fb_shutdown(void)
     if (g_ft_library != NULL) {
         FT_Done_FreeType(g_ft_library);
         g_ft_library = NULL;
-    }
     }
 }
