@@ -774,34 +774,4 @@ fb_present(current);
 
     printf("PS3 CHATGPT: exiting\n");
     return 0;
-        /* Navigate only on the initial button press */
-    if (up_pressed && !g_prev_up) {
-        g_selected_item--;
-        if (g_selected_item < 0)
-            g_selected_item = 3;
-    }
-
-    if (down_pressed && !g_prev_down) {
-        g_selected_item++;
-        if (g_selected_item > 3)
-            g_selected_item = 0;
-    }
-
-    if (left_pressed && !g_prev_left) {
-        g_selected_item = 0;
-    }
-
-    if (right_pressed && !g_prev_right) {
-        g_selected_item = 3;
-    }
-
-    if (x_pressed && !g_prev_x) {
-        g_screen = 1;
-    }
-
-    g_prev_up = up_pressed;
-    g_prev_down = down_pressed;
-    g_prev_left = left_pressed;
-    g_prev_right = right_pressed;
-    g_prev_x = x_pressed;
 }
