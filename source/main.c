@@ -251,28 +251,20 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
     fill_background(c);
     draw_frame(c);
 
-    {
+{
     int title_size = 36;
-    int title_width = fb_freetype_draw_text(
-        c->pixels,
-        c->width,
-        c->height,
-        0,
-        y,
+
+    int title_width = fb_freetype_text_width(
         title_size,
-        COL_CYAN,
         title
     );
 
     if (title_width > 0) {
-        int title_x = center - title_width / 2;
-
-        /* Redraw the title centered using FreeType. */
         fb_freetype_draw_text(
             c->pixels,
             c->width,
             c->height,
-            title_x,
+            center - title_width / 2,
             y,
             title_size,
             COL_CYAN,
