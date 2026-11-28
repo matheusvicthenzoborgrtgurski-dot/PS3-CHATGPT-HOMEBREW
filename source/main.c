@@ -392,7 +392,6 @@ static int text_width(const char *s, int scale)
 /* FreeType pixel size used for one 5x7 bitmap scale step. The bitmap capitals
  * are 7 px tall and Inter's cap height is about 0.73 em, so ~10 px keeps the
  * text at the size the layout was designed for. */
-#define FONT_UNIT 10
 
 static int g_font_ready;
 
