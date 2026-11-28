@@ -138,7 +138,15 @@ static void fill_rect(Canvas *c, int x, int y, int w, int h, u32 color)
         }
     }
 }
+static void draw_panel(Canvas *c, int x, int y, int w, int h,
+                       u32 border_color, u32 fill_color)
+{
+    fill_rect(c, x, y, w, h, border_color);
 
+    if (w > 4 && h > 4) {
+        fill_rect(c, x + 2, y + 2, w - 4, h - 4, fill_color);
+    }
+}
 /* A 5x7 glyph rendered as scale x scale blocks per font pixel. */
 static void draw_glyph(Canvas *c, int x, int y, int scale, u32 color, int glyph)
 {
