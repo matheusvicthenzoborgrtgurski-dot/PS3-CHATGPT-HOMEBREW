@@ -577,7 +577,6 @@ static void render(Canvas *c, unsigned frame)
         draw_chat_area(c, frame);
     } else {
         int small = c->height / 360;
-        int margin = c->width / 30;
 
         if (small < 1)
             small = 1;
