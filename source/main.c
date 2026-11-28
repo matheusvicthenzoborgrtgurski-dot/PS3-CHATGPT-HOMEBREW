@@ -599,52 +599,6 @@ static void render(Canvas *c, unsigned frame)
     }
 }
 
-
-    /* Soft glow pass, then the crisp pass on top. */
-    draw_line(c, (c->width - line_w) / 2 + main_size / 12,
-              line_y + main_size / 12, main_size, COL_GLOW, MAIN_LINE);
-    draw_line(c, (c->width - line_w) / 2, line_y, main_size, COL_WHITE, MAIN_LINE);
-
-    /* Separator, clear of the descenders of the line above. */
-    fill_rect(c, (c->width - line_w) / 2, line_y + main_size + main_size / 4,
-              line_w, main_size / 20 > 0 ? main_size / 20 : 1, COL_CYAN);
-
-    /* Status row */
-    sub_size = main_size / 3;
-    if (sub_size < FONT_UNIT * 2)
-        sub_size = FONT_UNIT * 2;
-    sub_y = line_y + main_size * 17 / 10;
-
-    /* Status LED, immediately left of the centred subtitle. */
-    {
-        int sw = line_width(sub_size, SUBTITLE);
-        int sx = (c->width - sw) / 2;
-        int led = sub_size * 2 / 5;
-
-        fill_rect(c, sx - sub_size, sub_y + sub_size / 10, led, led, COL_GREEN);
-        draw_line(c, sx, sub_y, sub_size, COL_CYAN, SUBTITLE);
-    }
-
-    /* Blinking cursor under the status row. */
-    blink = (int)((frame / 30) % 2);
-    if (blink) {
-        int cw = sub_size * 2 / 5;
-
-        fill_rect(c, (c->width - cw) / 2, sub_y + sub_size * 9 / 10, cw,
-                  sub_size / 5 > 0 ? sub_size / 5 : 1, COL_CYAN);
-    }
-
-    /* Footer */
-    foot_y = c->height - margin - FONT_UNIT * small;
-    draw_line(c, margin, foot_y, header_size, COL_DIM, FOOTER_LEFT);
-    {
-        int w = line_width(header_size, FOOTER_RIGHT);
-
-        draw_line(c, c->width - margin - w, foot_y, header_size, COL_DIM,
-                  FOOTER_RIGHT);
-    }
-}
-
 /* ------------------------------------------------------------------------- */
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
