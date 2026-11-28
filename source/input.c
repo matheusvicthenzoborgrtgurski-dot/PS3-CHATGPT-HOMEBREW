@@ -378,8 +378,10 @@ void input_init_mouse(int width, int height)
 static void poll_mouse(InputEvent *events, int *count, int max)
 {
     mouseInfo info;
-    mouseData data;
+    mouseDataList list;
     int was_connected = g_mouse_connected;
+    u32 i;
+    u32 n;
 
     if (!g_mouse_ready) {
         g_mouse_connected = 0;
@@ -402,34 +404,52 @@ static void poll_mouse(InputEvent *events, int *count, int max)
         g_mouse_moved = 1;
     }
 
-    memset(&data, 0, sizeof(data));
-    if (ioMouseGetData(0, &data) != 0 || !data.update)
+    /*
+     * Drain the mouse packet queue instead of reading only its latest
+     * snapshot. Some USB mice report a button transition in a packet where
+     * the movement/update flag is clear; the old single-read path discarded
+     * that click before checking buttons.
+     */
+    memset(&list, 0, sizeof(list));
+    if (ioMouseGetDataList(0, &list) != 0)
         return;
 
-    if (data.x_axis != 0 || data.y_axis != 0) {
-        int next_x = clamp_mouse(g_mouse_x + (int)data.x_axis * 2,
-                                 g_mouse_width);
-        int next_y = clamp_mouse(g_mouse_y + (int)data.y_axis * 2,
-                                 g_mouse_height);
+    n = list.count;
+    if (n > MOUSE_MAX_DATA_LIST)
+        n = MOUSE_MAX_DATA_LIST;
+
+    for (i = 0; i < n; i++) {
+        mouseData *data = &list.list[i];
+        u8 pressed;
+        int next_x;
+        int next_y;
+
+        next_x = clamp_mouse(g_mouse_x + (int)data->x_axis * 2,
+                             g_mouse_width);
+        next_y = clamp_mouse(g_mouse_y + (int)data->y_axis * 2,
+                             g_mouse_height);
 
         if (next_x != g_mouse_x || next_y != g_mouse_y) {
             g_mouse_x = next_x;
             g_mouse_y = next_y;
             g_mouse_moved = 1;
         }
-    }
 
-    /* PSL1GHT follows the CELL mouse bit layout: button 2 is the
-     * physical right button. Emit one normal UI click on its press edge. */
-    if ((data.buttons & (1u << 1)) &&
-        !(g_mouse_buttons_previous & (1u << 1)) && *count < max) {
-        push_event(events, count, max, EV_MOUSE_CLICK);
-        if (*count > 0) {
+        pressed = (u8)(data->buttons & (u8)~g_mouse_buttons_previous);
+
+        /*
+         * Treat either primary mouse button as a normal UI click:
+         * bit 0 = left, bit 1 = right. This also supports mice whose
+         * users naturally use the left button.
+         */
+        if ((pressed & 0x03u) != 0 && *count < max) {
+            push_event(events, count, max, EV_MOUSE_CLICK);
             events[*count - 1].x = g_mouse_x;
             events[*count - 1].y = g_mouse_y;
         }
+
+        g_mouse_buttons_previous = data->buttons;
     }
-    g_mouse_buttons_previous = data.buttons;
 }
 
 void input_init(void)
