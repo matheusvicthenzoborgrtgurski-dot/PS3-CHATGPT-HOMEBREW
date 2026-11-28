@@ -58,6 +58,7 @@ int input_poll(InputEvent *events, int max);
 
 /* Hold progress for the Circle button, 0..100. */
 int input_circle_percent(void);
+int input_circle_progress(void);
 
 /* Non-zero once Circle has been held for the full hold time. */
 int input_quit_requested(void);
@@ -72,5 +73,10 @@ void input_request_quit(void);
 
 int input_keyboard_connected(void);
 int input_pad_connected(void);
+void input_init_mouse(int width, int height);
+int input_mouse_connected(void);
+int input_mouse_take_moved(void);
+int input_mouse_x(void);
+int input_mouse_y(void);
 
 #endif /* PS3_CHATGPT_INPUT_H */
