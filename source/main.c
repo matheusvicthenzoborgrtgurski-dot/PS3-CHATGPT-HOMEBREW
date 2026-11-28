@@ -599,10 +599,6 @@ static void render(Canvas *c, unsigned frame)
     }
 }
 
-    /* Main statement, sized so it always fits the screen width. */
-    main_size = main_line_size(c->width);
-    line_w = line_width(main_size, MAIN_LINE);
-    line_y = c->height / 2 - main_size / 2 - c->height / 18;
 
     /* Soft glow pass, then the crisp pass on top. */
     draw_line(c, (c->width - line_w) / 2 + main_size / 12,
