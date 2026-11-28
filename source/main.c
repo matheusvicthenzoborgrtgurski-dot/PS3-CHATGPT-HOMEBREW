@@ -2273,7 +2273,7 @@ static Rect region_suggestions(const Layout *l)
 
 static Rect region_mouse_cursor(int x, int y)
 {
-    return rect_make(x - 3, y - 3, 22, 26);
+    return rect_make(x - 3, y - 3, 22, 28);
 }
 
 /* Which part of the screen an event can change. Anything not listed here
