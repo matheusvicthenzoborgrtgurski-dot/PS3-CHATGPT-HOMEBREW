@@ -147,6 +147,46 @@ static void draw_panel(Canvas *c, int x, int y, int w, int h,
         fill_rect(c, x + 2, y + 2, w - 4, h - 4, fill_color);
     }
 }
+static void draw_sidebar(Canvas *c)
+{
+    int margin = c->width / 50;
+    int sidebar_w = c->width / 4;
+    int small = c->height / 360;
+    int text_size;
+
+    if (margin < 10)
+        margin = 10;
+
+    if (small < 1)
+        small = 1;
+
+    text_size = FONT_UNIT * small;
+
+    /* Sidebar background */
+    fill_rect(c, 0, 0, sidebar_w, c->height, 0x000B0B18u);
+
+    /* New Chat button */
+    draw_panel(c, margin, c->height / 7,
+               sidebar_w - margin * 2, c->height / 14,
+               COL_GLOW, COL_PANEL);
+
+    draw_line(c, margin * 2, c->height / 7 + c->height / 45,
+              text_size, COL_WHITE, "NEW CHAT");
+
+    /* Recent conversations */
+    draw_line(c, margin * 2, c->height / 3,
+              text_size, COL_CYAN, "RECENT");
+
+    draw_line(c, margin * 2, c->height * 37 / 100,
+              text_size, COL_DIM, "NEW CONVERSATION");
+
+    /* Settings */
+    draw_line(c, margin * 2, c->height * 78 / 100,
+              text_size, COL_WHITE, "SETTINGS");
+
+    draw_line(c, margin * 2, c->height * 84 / 100,
+              text_size, COL_DIM, "HELP & UPDATES");
+}
 /* A 5x7 glyph rendered as scale x scale blocks per font pixel. */
 static void draw_glyph(Canvas *c, int x, int y, int scale, u32 color, int glyph)
 {
