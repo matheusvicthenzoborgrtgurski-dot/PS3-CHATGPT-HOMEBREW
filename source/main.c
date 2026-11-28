@@ -558,7 +558,12 @@ static void poll_pad(void)
                 continue;
 
             circle_pressed = data.BTN_CIRCLE ? 1 : 0;
-            break;
+            up_pressed = data.BTN_UP ? 1 : 0;
+            down_pressed = data.BTN_DOWN ? 1 : 0;
+            left_pressed = data.BTN_LEFT ? 1 : 0;
+            right_pressed = data.BTN_RIGHT ? 1 : 0;
+            x_pressed = data.BTN_CROSS ? 1 : 0;
+break;
         }
     }
 
