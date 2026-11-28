@@ -15,9 +15,10 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
-/* FreeType persistent runtime */
+/* FreeType persistent runtime. g_ft_face is shared with the text renderer in
+ * fb_text.h, which also owns the glyph cache and the drawing itself. */
 static FT_Library g_ft_library = NULL;
-static FT_Face g_ft_face = NULL;
+FT_Face g_ft_face = NULL;
 
 #include <ppu-types.h>
 #include <sysutil/video.h>
@@ -25,6 +26,7 @@ static FT_Face g_ft_face = NULL;
 #include <rsx/rsx.h>
 
 #include "fb.h"
+#include "fb_text.h"
 
 #define CB_SIZE   0x100000              /* 1 MiB command buffer            */
 #define HOST_SIZE (32 * 1024 * 1024)    /* RSX shared IO memory            */
@@ -32,49 +34,6 @@ static FT_Face g_ft_face = NULL;
 static gcmContextData *g_ctx;
 static void *g_host;
 static fbBuffer g_buffers[FB_MAX_BUFFERS];
-
-/* Decode one UTF-8 sequence and advance *sp past it. Returns the code point,
- * or -1 for a malformed/truncated sequence (the caller skips it). */
-static int ft_decode_utf8(const char **sp)
-{
-    const unsigned char *s = (const unsigned char *)*sp;
-    int cp;
-
-    if (s[0] < 0x80) {
-        *sp += 1;
-        return s[0];
-    }
-    if ((s[0] & 0xE0) == 0xC0) {
-        if (s[1] == 0) {
-            *sp += 1;
-            return -1;
-        }
-        cp = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
-        *sp += 2;
-        return cp;
-    }
-    if ((s[0] & 0xF0) == 0xE0) {
-        if (s[1] == 0 || s[2] == 0) {
-            *sp += 1;
-            return -1;
-        }
-        cp = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
-        *sp += 3;
-        return cp;
-    }
-    if ((s[0] & 0xF8) == 0xF0) {
-        if (s[1] == 0 || s[2] == 0 || s[3] == 0) {
-            *sp += 1;
-            return -1;
-        }
-        cp = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
-             ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
-        *sp += 4;
-        return cp;
-    }
-    *sp += 1;
-    return -1;
-}
 
 /* Initialize and keep the FreeType font loaded. */
 int fb_freetype_test(const char *font_path)
@@ -107,138 +66,10 @@ int fb_freetype_test(const char *font_path)
            g_ft_face->family_name ?
            g_ft_face->family_name : "Unknown");
 
+    /* A different face means every cached glyph is stale. */
+    fb_text_reset();
+
     return 0;
-}
-
-/* Draw anti-aliased text using the loaded FreeType font. */
-int fb_freetype_draw_text(
-    u32 *pixels,
-    int width,
-    int height,
-    int x,
-    int y,
-    int pixel_size,
-    u32 color,
-    const char *text
-)
-{
-    FT_GlyphSlot glyph;
-    int cursor_x;
-    int baseline;
-    const char *p;
-
-    if (pixels == NULL || text == NULL ||
-        g_ft_face == NULL || width <= 0 ||
-        height <= 0 || pixel_size <= 0)
-        return -1;
-
-    if (FT_Set_Pixel_Sizes(g_ft_face, 0, pixel_size) != 0)
-        return -1;
-
-    glyph = g_ft_face->glyph;
-    cursor_x = x;
-    baseline = y + (int)(g_ft_face->size->metrics.ascender >> 6);
-    p = text;
-
-    while (*p != '\0')
-    {
-        int codepoint = ft_decode_utf8(&p);
-        FT_Bitmap *bitmap;
-        int row, col;
-
-        if (codepoint < 0)
-            continue;
-        /* Load by code point, not by byte: the screen text contains UTF-8
-         * (e.g. the em dash), which would otherwise render as garbage. */
-        if (FT_Load_Char(g_ft_face, (FT_ULong)codepoint, FT_LOAD_RENDER) != 0)
-            continue;
-
-        bitmap = &glyph->bitmap;
-
-        for (row = 0; row < (int)bitmap->rows; row++)
-        {
-            int py = baseline - glyph->bitmap_top + row;
-            const unsigned char *src;
-
-            if (py < 0 || py >= height)
-                continue;
-
-            if (bitmap->pitch >= 0)
-                src = bitmap->buffer + row * bitmap->pitch;
-            else
-                src = bitmap->buffer +
-                    ((int)bitmap->rows - 1 - row) * (-bitmap->pitch);
-
-            for (col = 0; col < (int)bitmap->width; col++)
-            {
-                int px = cursor_x + glyph->bitmap_left + col;
-                unsigned int alpha;
-                unsigned int dst;
-                unsigned int sr, sg, sb;
-                unsigned int dr, dg, db;
-
-                if (px < 0 || px >= width)
-                    continue;
-
-                alpha = src[col];
-
-                if (bitmap->num_grays > 1 && bitmap->num_grays != 256)
-                    alpha = alpha * 255 / (bitmap->num_grays - 1);
-
-                if (alpha == 0)
-                    continue;
-
-                dst = pixels[py * width + px];
-
-                sr = (color >> 16) & 255;
-                sg = (color >> 8) & 255;
-                sb = color & 255;
-
-                dr = (dst >> 16) & 255;
-                dg = (dst >> 8) & 255;
-                db = dst & 255;
-
-                dr = (sr * alpha + dr * (255 - alpha) + 127) / 255;
-                dg = (sg * alpha + dg * (255 - alpha) + 127) / 255;
-                db = (sb * alpha + db * (255 - alpha) + 127) / 255;
-
-                pixels[py * width + px] =
-                    (dr << 16) | (dg << 8) | db;
-            }
-        }
-
-        cursor_x += (int)(glyph->advance.x >> 6);
-    }
-
-    return cursor_x - x;
-}
-
-/* Measure text width without drawing it. */
-int fb_freetype_text_width(int pixel_size, const char *text)
-{
-    int width = 0;
-    const char *p;
-
-    if (g_ft_face == NULL || text == NULL || pixel_size <= 0)
-        return -1;
-
-    if (FT_Set_Pixel_Sizes(g_ft_face, 0, pixel_size) != 0)
-        return -1;
-
-    p = text;
-    while (*p != '\0')
-    {
-        int codepoint = ft_decode_utf8(&p);
-
-        if (codepoint < 0)
-            continue;
-        if (FT_Load_Char(g_ft_face, (FT_ULong)codepoint, FT_LOAD_DEFAULT) != 0)
-            continue;
-
-        width += (int)(g_ft_face->glyph->advance.x >> 6);
-    }
-
-    return width;
 }
 
 static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)

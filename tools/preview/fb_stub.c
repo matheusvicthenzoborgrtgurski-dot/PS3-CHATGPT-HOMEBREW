@@ -75,6 +75,11 @@ int fb_freetype_text_width(int pixel_size, const char *text)
     (void)pixel_size; (void)text;
     return -1;
 }
+
+void fb_set_clip(int x0, int y0, int x1, int y1)
+{
+    (void)x0; (void)y0; (void)x1; (void)y1;
+}
 #endif /* PREVIEW_FREETYPE */
 
 void fb_wait(void) {}
@@ -84,8 +89,27 @@ void fb_present(int index)
     char path[256];
     FILE *fh;
     int y, x;
+    static struct timespec last;
+    static int have_last;
 
     g_presents++;
+
+    /* PREVIEW_TIMING=1 prints how long the application spent between two
+     * presentations, i.e. the cost of rendering a frame on the host. */
+    if (getenv("PREVIEW_TIMING") != NULL) {
+        struct timespec now;
+
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (have_last) {
+            double delta = (double)(now.tv_sec - last.tv_sec) +
+                           (double)(now.tv_nsec - last.tv_nsec) / 1e9;
+
+            printf("present %d render %.3f ms\n", g_presents,
+                   delta * 1000.0);
+        }
+        last = now;
+        have_last = 1;
+    }
 
     /* PREVIEW_SECONDS=N runs for N seconds and reports how many frames the
      * application actually presented, which shows the idle redraw rate. */
@@ -111,7 +135,8 @@ void fb_present(int index)
         }
     }
 
-    if (g_presents < 2)
+    /* The first complete frame is what the preview shows. */
+    if (g_presents < 1)
         return;
 
     snprintf(path, sizeof(path), "%s/preview.ppm",

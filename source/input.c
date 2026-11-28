@@ -200,8 +200,8 @@ static void poll_pad(InputEvent *events, int *count, int max)
 }
 
 /* Translate a raw keyboard code (KB_RAWDAT flag stripped) into an event. */
-static void kb_raw_code(u16 raw, int shift, InputEvent *events, int *count,
-                        int max)
+static void kb_raw_code(u16 raw, int shift, int alt, InputEvent *events,
+                        int *count, int max)
 {
     switch (raw) {
     case KB_RAWKEY_ENTER:
@@ -212,8 +212,10 @@ static void kb_raw_code(u16 raw, int shift, InputEvent *events, int *count,
         push_event(events, count, max, EV_CANCEL);
         break;
     case KB_RAWKEY_BS:
-    case KB_RAWKEY_DELETE:
         push_event(events, count, max, EV_BACKSPACE);
+        break;
+    case KB_RAWKEY_DELETE:
+        push_event(events, count, max, EV_DELETE);
         break;
     case KB_RAWKEY_SPACE:
         push_text(events, count, max, ' ');
@@ -237,10 +239,15 @@ static void kb_raw_code(u16 raw, int shift, InputEvent *events, int *count,
         push_event(events, count, max, EV_PAGE_DOWN);
         break;
     case KB_RAWKEY_HOME:
-        push_event(events, count, max, EV_PAGE_UP);
+        push_event(events, count, max, EV_HOME);
         break;
     case KB_RAWKEY_END:
-        push_event(events, count, max, EV_PAGE_DOWN);
+        push_event(events, count, max, EV_END);
+        break;
+    case KB_RAWKEY_F4:
+        /* Alt+F4 asks for the same clean shutdown as the XMB quit request. */
+        if (alt)
+            input_request_quit();
         break;
     default:
         break;
@@ -267,7 +274,9 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
 
     for (port = 0; port < KB_PORTS; port++) {
         KbData data;
+        u32 keys;
         int shift;
+        int alt;
         s32 k;
 
         if (info.status[port] == 0)
@@ -280,8 +289,10 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
         if (data.nb_keycode <= 0)
             continue;
 
-        /* CELL_KB_MKEY_L_SHIFT / R_SHIFT. */
-        shift = (data.mkey._KbMkeyU.mkeys & (0x02u | 0x20u)) != 0;
+        /* CELL_KB_MKEY_L_SHIFT / R_SHIFT and L_ALT / R_ALT. */
+        keys = data.mkey._KbMkeyU.mkeys;
+        shift = (keys & (0x02u | 0x20u)) != 0;
+        alt = (keys & (0x04u | 0x40u)) != 0;
 
         for (k = 0; k < data.nb_keycode && k < MAX_KEYCODES; k++) {
             u16 code = data.keycode[k];
@@ -291,8 +302,8 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
                 continue;
 
             if (code & KB_RAWDAT) {
-                kb_raw_code((u16)(code & ~KB_RAWDAT), shift, events, count,
-                            max);
+                kb_raw_code((u16)(code & ~KB_RAWDAT), shift, alt, events,
+                            count, max);
                 continue;
             }
 
@@ -379,6 +390,14 @@ void input_shutdown(void)
         (void)ioPadEnd();
         g_pad_ready = 0;
     }
+}
+
+void input_pause(void)
+{
+    g_circle_active = 0;
+    g_circle_percent = 0;
+    g_circle_start = 0;
+    memset(g_pad_latch, 0, sizeof(g_pad_latch));
 }
 
 int input_poll(InputEvent *events, int max)

@@ -14,6 +14,7 @@
 #define KB_RAWKEY_ENTER 0x28
 #define KB_RAWKEY_ESC 0x29
 #define KB_RAWKEY_BS 0x2A
+#define KB_RAWKEY_F4 0x3D
 #define KB_RAWKEY_SPACE 0x2C
 #define KB_RAWKEY_DELETE 0x4C
 #define KB_RAWKEY_HOME 0x4A

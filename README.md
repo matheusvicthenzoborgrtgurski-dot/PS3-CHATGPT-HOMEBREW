@@ -26,9 +26,15 @@ próxima etapa.
   destaque do item selecionado (fundo, barra de acento e contorno roxo).
 - **Tela de conversa**: histórico com balões alinhados por autor, rolagem,
   campo de mensagem com cursor piscando, contador `n/512` e botão Enviar.
+- **Edição real de texto** na caixa de mensagem: o cursor fica na posição
+  correta (não só no fim), a inserção e o apagamento acontecem no meio da frase,
+  Backspace apaga antes do cursor e Delete apaga sob o cursor. ←/→ movem o
+  cursor, Home/End vão ao começo/fim da **linha** atual, Enter envia e
+  Shift+Enter cria uma nova linha. O texto pode ocupar várias linhas dentro da
+  caixa, e a caixa rola para manter o cursor visível.
 - **Teclado USB real** via `ioKbInit`/`ioKbRead` (libio, `io/kb.h`): letras,
-  números, espaço, acentos (Latin-1 → UTF-8), backspace, Enter, Shift+Enter,
-  setas, Page Up/Down e Esc.
+  números, espaço, pontuação, acentos (Latin-1 → UTF-8), Backspace, Delete,
+  Enter, Shift+Enter, ←/→, Home/End, Page Up/Down, Esc e Alt+F4.
 - **Limite de 512 caracteres** contado em caracteres (não em bytes), com o
   contador mudando de cor ao chegar no limite.
 - **Saída somente pelo Círculo**: segurar o Círculo por **5 segundos** encerra o
@@ -51,9 +57,15 @@ próxima etapa.
 | Sugestões | Triângulo | — |
 | Rolar histórico | L1 / R1 (linha), L2 / R2 (página) | setas, Page Up/Down |
 | Nova linha na mensagem | — | Shift+Enter |
+| Mover o cursor no texto | D-pad ← / → | ← / → |
+| Apagar sob o cursor | — | Delete |
+| Início / fim da linha | — | Home / End |
+| Encerrar pedindo ao sistema | — | Alt+F4 |
 
 O botão START é ignorado de propósito: a única saída pelo controle é o Círculo
-segurado. Sair pelo XMB continua funcionando pelo callback do `sysutil`.
+segurado. Sair pelo XMB continua funcionando pelo callback do `sysutil`, e
+Alt+F4 pede o mesmo encerramento seguro (a saída do `main` devolve o controle ao
+XMB).
 
 ## Teclado USB: o que é real e o que depende do sistema
 
@@ -73,7 +85,13 @@ Consequências práticas, que valem registrar com honestidade:
 - O **layout e o Shift são aplicados pelo sistema** (modo `INPUTCHAR` + `ASCII`),
   então o teclado segue o mapeamento configurado no PS3.
 - Teclas sem representação ASCII chegam marcadas com `KB_RAWDAT` e são
-  traduzidas para navegação, backspace, Enter e Esc.
+  traduzidas para navegação, Backspace, Delete, Home, End, Enter, Esc e F4.
+- Os códigos são os do próprio `io/kb.h` — nada é inventado: `KB_RAWKEY_BS`,
+  `KB_RAWKEY_DELETE`, `KB_RAWKEY_HOME`, `KB_RAWKEY_END`, `KB_RAWKEY_F4`,
+  `KB_RAWKEY_ENTER`, `KB_RAWKEY_KPAD_ENTER`, `KB_RAWKEY_ESC`, as quatro setas e
+  `KB_RAWKEY_PAGE_UP`/`PAGE_DOWN`. Shift e Alt vêm de `KbMkey` (`l_shift` 0x02,
+  `r_shift` 0x20, `l_alt` 0x04, `r_alt` 0x40). **Alt+F4** pede o encerramento
+  seguro; F4 sozinho não faz nada.
 - Valores acima de `0x7E` são tratados como **Latin-1** e convertidos para UTF-8,
   o que cobre acentos em layouts que devolvem caracteres acentuados. Se o layout
   do console devolver apenas ASCII, os acentos precisam de tecla morta/combinação
@@ -86,23 +104,51 @@ confirmada no console. O que foi verificado está listado no fim deste documento
 
 ## Desempenho
 
-O laço principal (em `source/main.c`) só desenha e faz flip quando há mudança:
+O laço principal (em `source/main.c`) só desenha e faz flip quando há mudança, e
+cada desenho é limitado a um **retângulo sujo** — a parte da tela que aquela
+mudança pode tocar:
 
-| Situação | Antes (Fase 0) | Agora |
+| Mudança | Região repintada |
+| --- | --- |
+| Piscada do cursor / digitação | caixa de mensagem |
+| Seleção no menu | coluna lateral |
+| Rolagem do histórico | painel de histórico |
+| Anel do Círculo | cabeçalho |
+| Troca de tela, envio de mensagem | quadro inteiro |
+
+O fundo continua com a cor calculada uma vez por linha. Depois de desenhar a
+região no buffer livre, o mesmo retângulo é copiado para o outro buffer: os dois
+ficam idênticos e a próxima repintura parcial parte de uma imagem correta em
+qualquer um deles. Acima de meia tela, um quadro inteiro sai mais barato e é o
+que o laço faz.
+
+**Texto com cache de glifos** em `source/fb_text.h`, usado tanto pelo build do
+PS3 quanto pelo harness de PC: cada caractere é rasterizado uma vez por tamanho
+e reaproveitado, e medir texto virou soma de avanços em vez de chamadas ao
+FreeType. O cache é limitado (1024 glifos, 192 KB); se encher, o texto volta a
+ser rasterizado direto, sem falhar.
+
+Medição no PC com `tools/preview` (compilação `-O2`, 1280×720, média de 10
+quadros):
+
+| Cenário | Antes | Agora |
 | --- | --- | --- |
-| Parado na tela | redesenho e flip em todo quadro | nenhum desenho (2,5 quadros/s só da piscada do cursor) |
-| Digitando | — | um desenho por evento de entrada |
-| Fundo | laço por pixel com divisão | cor calculada uma vez por linha |
+| Quadro inteiro, tela de chat | 11,13 ms | 0,98 ms |
+| Quadro inteiro, menu | 11,69 ms | 0,80 ms |
+| Repintura da caixa de mensagem | (não existia) | 0,18 ms |
 
-Medição feita no PC com o harness de `tools/preview/` (`PREVIEW_SECONDS`), que
-conta os flips realmente apresentados em 5 s: **13 apresentações (~2,5/s)** na
-versão atual contra **8731 (~1746/s)** no commit anterior — o harness de PC não
-tem vsync, então no PS3 o número antigo ficava limitado a 60/s. É uma medida de
-cadência de desenho, não de tempo de CPU no console.
+São números do PC: medem o trabalho de desenho, **não** o tempo no PPU. A
+fluidez no console depende de teste no PS3.
+
+**Botão PS / menu do XMB:** o callback do `sysutil` trata `SYSUTIL_MENU_OPEN` e
+`SYSUTIL_MENU_CLOSE` (`sysutil/sysutil.h`). Enquanto o menu do sistema está por
+cima, o aplicativo para de desenhar e de fazer flip e suspende a leitura de
+entrada; ao fechar, repinta o quadro inteiro. O hold do Círculo também é
+cancelado, para o tempo com o menu aberto não contar como 5 segundos.
 
 Marcadores como a porcentagem do Círculo são atualizados pelo relógio do sistema
-(`sysGetSystemTime`), sem bloquear a leitura do controle: o laço dorme 8 ms
-quando não há nada a fazer.
+(`sysGetSystemTime`), sem bloquear a leitura do controle: o laço dorme 4 ms
+quando não há nada a fazer e continua consultando controle e teclado.
 
 ## Diagnóstico de inicialização
 
@@ -219,6 +265,7 @@ Makefile                     build + empacotamento (via ppu_rules do PSL1GHT)
 source/main.c                telas (créditos, menu, chat, ajustes), layout, laço
 source/input.c / input.h     controle + teclado USB, hold do Círculo, eventos
 source/fb.c / fb.h           framebuffer XRGB duplo-buffer + texto FreeType
+source/fb_text.h             renderizador FreeType + cache de glifos (PS3 e PC)
 data/sfo.xml                 metadados do PARAM.SFO
 data/ICON0.PNG               ícone do XMB (320x176, gerado por tools/gen_icon.py)
 data/fonts/                  Inter-Regular.ttf embarcada no PKG
@@ -237,8 +284,15 @@ Verificado neste repositório:
 - lógica de entrada testada no host com relatórios falsos de controle e teclado:
   hold do Círculo em 0%/20%/70%/100% com saída só aos 5 s, toque curto gerando
   `EV_CANCEL`, START sem encerrar, e tradução de letras, espaço, acento
-  (Latin-1), backspace, Enter, Shift+Enter, Esc e setas;
-- redução medida de redesenhos ociosos no harness (seção Desempenho).
+  (Latin-1), Backspace, Delete, Enter, Shift+Enter, Esc, Home/End, setas e
+  Page Up/Down;
+- Alt+F4 pedindo o encerramento (e F4 sozinho não fazendo nada);
+- `input_pause()` cancelando um hold do Círculo em andamento, como acontece
+  quando o menu do XMB abre;
+- lógica do editor no host: inserção/apagamento no meio do texto, Backspace e
+  Delete, ←/→, Home/End por linha, texto multilinha, limite de 512 caracteres,
+  recusa de caracteres de controle e Enter enviando sem perder o histórico;
+- custo de desenho medido no harness antes/depois (seção Desempenho).
 
 **Não verificado:** execução em um PS3 real. Não há console no ambiente de build,
 então continuam pendentes de confirmação no hardware:

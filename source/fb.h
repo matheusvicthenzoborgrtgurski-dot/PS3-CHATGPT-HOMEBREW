@@ -39,6 +39,9 @@ int fb_freetype_text_width(
     int pixel_size,
     const char *text
 );
+/* Restrict text drawing to a rectangle (x1/y1 exclusive). Used when only a
+ * region of the screen is repainted, so glyphs never bleed outside it. */
+void fb_set_clip(int x0, int y0, int x1, int y1);
 /* Pixels of one of the two buffers (index 0 or 1). */
 u32 *fb_buffer_ptr(int index);
 

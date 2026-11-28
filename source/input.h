@@ -16,7 +16,10 @@
 typedef enum {
     EV_NONE = 0,
     EV_TEXT,         /* 'codepoint' holds a Unicode code point to insert */
-    EV_BACKSPACE,
+    EV_BACKSPACE,    /* Delete the character before the caret       */
+    EV_DELETE,       /* Delete the character under the caret        */
+    EV_HOME,         /* Start of the current line                   */
+    EV_END,          /* End of the current line                     */
     EV_SUBMIT,       /* Enter: send the message                     */
     EV_NEWLINE,      /* Shift+Enter: insert a line break            */
     EV_UP,
@@ -58,6 +61,11 @@ int input_circle_percent(void);
 
 /* Non-zero once Circle has been held for the full hold time. */
 int input_quit_requested(void);
+
+/* Pause input gathering while the XMB overlay owns the screen: the Circle
+ * hold is cancelled and every button latch is released, so a press that spans
+ * the menu cannot quit the application or stay latched on return. */
+void input_pause(void);
 
 /* Request a clean shutdown, e.g. from the XMB quit callback. */
 void input_request_quit(void);

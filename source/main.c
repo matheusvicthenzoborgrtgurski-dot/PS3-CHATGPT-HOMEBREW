@@ -64,7 +64,15 @@ typedef struct {
     u32 *pixels;
     int width;
     int height;
+    /* Repaint region, x1/y1 exclusive. Every primitive clips to it, so the UI
+     * can be redrawn piecewise without touching the rest of the screen. */
+    int clip_x0, clip_y0, clip_x1, clip_y1;
 } Canvas;
+
+/* Screen rectangle describing the part of the frame that changed. */
+typedef struct {
+    int x, y, w, h;
+} Rect;
 
 typedef struct {
     int start;
@@ -109,6 +117,7 @@ typedef struct {
     int message_count;
     char input[MAX_INPUT_BYTES + 1];
     int input_len;
+    int input_cursor;        /* byte offset of the caret, 0..input_len */
     int input_chars;
     int scroll;
 } AppState;
@@ -171,27 +180,83 @@ static const unsigned char FONT_GLYPHS[][7] = {
 /* ------------------------------------------------------------------------- */
 /* Drawing primitives                                                        */
 /* ------------------------------------------------------------------------- */
+/* Point the canvas at one display buffer and reset the clip to the whole
+ * screen. */
+static void canvas_begin(Canvas *c, int index, int w, int h)
+{
+    c->pixels = fb_buffer_ptr(index);
+    c->width = w;
+    c->height = h;
+    c->clip_x0 = 0;
+    c->clip_y0 = 0;
+    c->clip_x1 = w;
+    c->clip_y1 = h;
+}
+
+/* Shrink the current clip rectangle. */
+static void canvas_clip(Canvas *c, int x, int y, int w, int h)
+{
+    int x1 = x + w;
+    int y1 = y + h;
+
+    if (x > c->clip_x0)
+        c->clip_x0 = x;
+    if (y > c->clip_y0)
+        c->clip_y0 = y;
+    if (x1 < c->clip_x1)
+        c->clip_x1 = x1;
+    if (y1 < c->clip_y1)
+        c->clip_y1 = y1;
+
+    if (c->clip_x0 < 0)
+        c->clip_x0 = 0;
+    if (c->clip_y0 < 0)
+        c->clip_y0 = 0;
+    if (c->clip_x1 > c->width)
+        c->clip_x1 = c->width;
+    if (c->clip_y1 > c->height)
+        c->clip_y1 = c->height;
+    if (c->clip_x1 < c->clip_x0)
+        c->clip_x1 = c->clip_x0;
+    if (c->clip_y1 < c->clip_y0)
+        c->clip_y1 = c->clip_y0;
+}
+
 static inline void put_pixel(Canvas *c, int x, int y, u32 color)
 {
-    if ((unsigned)x < (unsigned)c->width && (unsigned)y < (unsigned)c->height)
-        c->pixels[y * c->width + x] = color;
+    if (x < c->clip_x0 || x >= c->clip_x1 || y < c->clip_y0 ||
+        y >= c->clip_y1)
+        return;
+    c->pixels[y * c->width + x] = color;
 }
 
 static void fill_rect(Canvas *c, int x, int y, int w, int h, u32 color)
 {
+    int x0 = x;
+    int x1 = x + w;
+    int y0 = y;
+    int y1 = y + h;
     int ix, iy;
 
     if (w <= 0 || h <= 0)
         return;
 
-    for (iy = y; iy < y + h; iy++) {
-        if ((unsigned)iy >= (unsigned)c->height)
-            continue;
-        for (ix = x; ix < x + w; ix++) {
-            if ((unsigned)ix >= (unsigned)c->width)
-                continue;
-            c->pixels[iy * c->width + ix] = color;
-        }
+    if (x0 < c->clip_x0)
+        x0 = c->clip_x0;
+    if (y0 < c->clip_y0)
+        y0 = c->clip_y0;
+    if (x1 > c->clip_x1)
+        x1 = c->clip_x1;
+    if (y1 > c->clip_y1)
+        y1 = c->clip_y1;
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    for (iy = y0; iy < y1; iy++) {
+        u32 *row = c->pixels + (size_t)iy * c->width;
+
+        for (ix = x0; ix < x1; ix++)
+            row[ix] = color;
     }
 }
 
@@ -460,7 +525,13 @@ static int line_width(int size, const char *s)
 static void draw_line(Canvas *c, int x, int y, int size, u32 color,
                       const char *s)
 {
+    /* A line that cannot touch the repaint region is skipped outright, so a
+     * partial repaint costs only what is actually visible. */
+    if (y + size * 2 < c->clip_y0 || y > c->clip_y1 || x > c->clip_x1)
+        return;
+
     if (g_font_ready) {
+        fb_set_clip(c->clip_x0, c->clip_y0, c->clip_x1, c->clip_y1);
         if (fb_freetype_draw_text(c->pixels, c->width, c->height, x, y, size,
                                   color, s) > 0)
             return;
@@ -558,7 +629,7 @@ static void fill_background(Canvas *c)
 {
     int y, x;
 
-    for (y = 0; y < c->height; y++) {
+    for (y = c->clip_y0; y < c->clip_y1; y++) {
         int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
         int r = 4 + (t * 9) / 255;
         int g = 2 + (t * 5) / 255;
@@ -566,7 +637,7 @@ static void fill_background(Canvas *c)
         u32 color = ((u32)r << 16) | ((u32)g << 8) | (u32)b;
         u32 *row = c->pixels + (size_t)y * c->width;
 
-        for (x = 0; x < c->width; x++)
+        for (x = c->clip_x0; x < c->clip_x1; x++)
             row[x] = color;
     }
 }
@@ -762,27 +833,32 @@ static int draw_wrapped_text(Canvas *c, int x, int y, int size, u32 color,
     return lines * line_h;
 }
 
-/* First byte offset whose suffix still fits 'avail' pixels. Used to keep the
- * caret visible while typing a line longer than the box. */
-static int fit_start(const char *s, int size, int avail)
+/* Width of one byte range of a string, without copying the whole line. */
+static int slice_width(const char *s, int len, int size)
 {
     static char tmp[MAX_INPUT_BYTES + 1];
+
+    if (len < 0)
+        len = 0;
+    if (len > MAX_INPUT_BYTES)
+        len = MAX_INPUT_BYTES;
+
+    memcpy(tmp, s, (size_t)len);
+    tmp[len] = '\0';
+
+    return line_width(size, tmp);
+}
+
+/* First offset whose suffix up to the caret still fits 'avail' pixels, so the
+ * caret stays visible while a long line is typed. */
+static int fit_prefix(const char *line, int caret, int size, int avail)
+{
     int start = 0;
-    int len = (int)strlen(s);
 
-    while (start < len) {
-        int l = len - start;
-
-        if (l > MAX_INPUT_BYTES)
-            l = MAX_INPUT_BYTES;
-
-        memcpy(tmp, s + start, (size_t)l);
-        tmp[l] = '\0';
-
-        if (line_width(size, tmp) <= avail)
+    while (start < caret) {
+        if (slice_width(line + start, caret - start, size) <= avail)
             break;
-
-        start += utf8_char_len(s + start);
+        start += utf8_char_len(line + start);
     }
 
     return start;
@@ -835,17 +911,54 @@ static void message_add(AppState *app, int role, const char *text)
     app->message_count++;
 }
 
+/* The caret is a byte offset, but every edit below works on whole UTF-8
+ * characters so accents are never split in half. */
+static int input_prev_offset(const AppState *app, int pos)
+{
+    int i;
+
+    if (pos <= 0)
+        return 0;
+
+    i = pos - 1;
+    while (i > 0 && ((unsigned char)app->input[i] & 0xC0) == 0x80)
+        i--;
+
+    return i;
+}
+
+static int input_next_offset(const AppState *app, int pos)
+{
+    int len;
+
+    if (pos >= app->input_len)
+        return app->input_len;
+
+    len = utf8_char_len(app->input + pos);
+    if (pos + len > app->input_len)
+        len = app->input_len - pos;
+
+    return pos + len;
+}
+
 static void input_clear(AppState *app)
 {
     app->input[0] = '\0';
     app->input_len = 0;
+    app->input_cursor = 0;
     app->input_chars = 0;
 }
 
+/* Insert one code point at the caret and leave the caret after it. */
 static void input_append(AppState *app, u32 codepoint)
 {
     char bytes[4];
     int n;
+
+    if (app->input_cursor < 0)
+        app->input_cursor = 0;
+    if (app->input_cursor > app->input_len)
+        app->input_cursor = app->input_len;
 
     if (app->input_chars >= MAX_INPUT_CHARS)
         return;
@@ -857,26 +970,78 @@ static void input_append(AppState *app, u32 codepoint)
     if (n <= 0 || app->input_len + n > MAX_INPUT_BYTES)
         return;
 
-    memcpy(app->input + app->input_len, bytes, (size_t)n);
+    memmove(app->input + app->input_cursor + n,
+            app->input + app->input_cursor,
+            (size_t)(app->input_len - app->input_cursor + 1));
+    memcpy(app->input + app->input_cursor, bytes, (size_t)n);
+
     app->input_len += n;
-    app->input[app->input_len] = '\0';
+    app->input_cursor += n;
     app->input_chars++;
 }
 
 static void input_backspace(AppState *app)
 {
-    int i;
+    int start;
 
-    if (app->input_len <= 0)
+    if (app->input_cursor <= 0)
         return;
 
-    i = app->input_len - 1;
-    while (i > 0 && ((unsigned char)app->input[i] & 0xC0) == 0x80)
+    start = input_prev_offset(app, app->input_cursor);
+    memmove(app->input + start, app->input + app->input_cursor,
+            (size_t)(app->input_len - app->input_cursor + 1));
+
+    app->input_len -= app->input_cursor - start;
+    app->input_cursor = start;
+    app->input_chars = utf8_count(app->input);
+}
+
+/* Delete key: remove the character under the caret. */
+static void input_delete(AppState *app)
+{
+    int end;
+
+    if (app->input_cursor >= app->input_len)
+        return;
+
+    end = input_next_offset(app, app->input_cursor);
+    memmove(app->input + app->input_cursor, app->input + end,
+            (size_t)(app->input_len - end + 1));
+
+    app->input_len -= end - app->input_cursor;
+    app->input_chars = utf8_count(app->input);
+}
+
+static void input_move_left(AppState *app)
+{
+    app->input_cursor = input_prev_offset(app, app->input_cursor);
+}
+
+static void input_move_right(AppState *app)
+{
+    app->input_cursor = input_next_offset(app, app->input_cursor);
+}
+
+/* Home: beginning of the line the caret is on. */
+static void input_home(AppState *app)
+{
+    int i = app->input_cursor;
+
+    while (i > 0 && app->input[i - 1] != '\n')
         i--;
 
-    app->input_len = i;
-    app->input[i] = '\0';
-    app->input_chars = utf8_count(app->input);
+    app->input_cursor = i;
+}
+
+/* End: end of the line the caret is on. */
+static void input_end(AppState *app)
+{
+    int i = app->input_cursor;
+
+    while (i < app->input_len && app->input[i] != '\n')
+        i++;
+
+    app->input_cursor = i;
 }
 
 static void chat_send(AppState *app)
@@ -1364,39 +1529,116 @@ static void draw_input(Canvas *c, const Layout *l, const AppState *app,
     int field_x = x + pad;
     int field_w = w - pad * 3 - btn_w;
     int field_h = h - pad * 2;
-    int text_y = y + pad + (field_h - l->text_body) / 2;
+    int avail;
     int counter_w;
     char counter[16];
-    const char *last_line;
-    int start;
-    int cursor_x;
-    int avail;
+    int line_h;
+    int max_lines;
+    int lines;
+    int caret_line = 0;
+    int caret_start = 0;
+    int caret_col;
+    int caret_x = field_x;
+    int caret_y = y + pad;
+    int first_line;
+    int block_y;
+    int i;
+    Canvas saved;
 
     /* Glow + panel: the box is the visual focus of the screen. */
     fill_round_rect(c, x - 3, y - 3, w + 6, h + 6, l->item_h / 4, COL_GLOW);
     draw_panel(c, x, y, w, h, l->item_h / 4, COL_PANEL, COL_PURPLE);
 
-    avail = field_w - pad;
+    avail = field_w - pad / 2;
 
-    last_line = strrchr(app->input, '\n');
-    last_line = last_line != NULL ? last_line + 1 : app->input;
+    /* Line and column the caret is on. */
+    for (i = 0; i < app->input_cursor && i < app->input_len; i++) {
+        if (app->input[i] == '\n') {
+            caret_line++;
+            caret_start = i + 1;
+        }
+    }
+    caret_col = app->input_cursor - caret_start;
 
-    start = fit_start(last_line, l->text_body, avail);
+    line_h = l->text_body + l->text_body / 3;
+    max_lines = field_h / line_h;
+    if (max_lines < 1)
+        max_lines = 1;
+
+    lines = 1;
+    for (i = 0; i < app->input_len; i++)
+        if (app->input[i] == '\n')
+            lines++;
+
+    first_line = caret_line - max_lines + 1;
+    if (first_line < 0)
+        first_line = 0;
+    if (first_line > lines - max_lines)
+        first_line = lines - max_lines;
+    if (first_line < 0)
+        first_line = 0;
+
+    block_y = y + pad;
+    if (lines <= max_lines)
+        block_y += (field_h - lines * line_h) / 2;
+
+    /* Text is painted inside the field only: a long line is cut at the field
+     * edge instead of running under the counter or the send button. */
+    saved = *c;
+    canvas_clip(c, field_x, y + pad, avail, field_h);
 
     if (app->input_len == 0) {
-        draw_line(c, field_x, text_y, l->text_body, COL_DIM,
-                  "Digite sua mensagem aqui...");
-        cursor_x = field_x;
+        draw_line(c, field_x, y + pad + (field_h - l->text_body) / 2,
+                  l->text_body, COL_DIM, "Digite sua mensagem aqui...");
+        caret_x = field_x;
+        caret_y = y + pad + (field_h - l->text_body) / 2;
     } else {
-        draw_line(c, field_x, text_y, l->text_body, COL_WHITE,
-                  last_line + start);
-        cursor_x = field_x + line_width(l->text_body, last_line + start);
+        static char linebuf[MAX_INPUT_BYTES + 1];
+
+        for (i = first_line; i < first_line + max_lines && i < lines; i++) {
+            int ls = 0;
+            int le;
+            int start = 0;
+            int ty = block_y + (i - first_line) * line_h;
+            int line_no;
+
+            /* Start of line i. */
+            for (line_no = 0, ls = 0; line_no < i && ls < app->input_len;
+                 ls++) {
+                if (app->input[ls] == '\n')
+                    line_no++;
+            }
+
+            le = ls;
+            while (le < app->input_len && app->input[le] != '\n')
+                le++;
+            if (le - ls > MAX_INPUT_BYTES)
+                le = ls + MAX_INPUT_BYTES;
+
+            memcpy(linebuf, app->input + ls, (size_t)(le - ls));
+            linebuf[le - ls] = '\0';
+
+            if (i == caret_line)
+                start = fit_prefix(linebuf, caret_col, l->text_body, avail);
+
+            draw_line(c, field_x, ty, l->text_body, COL_WHITE,
+                      linebuf + start);
+
+            if (i == caret_line) {
+                caret_x = field_x +
+                          slice_width(linebuf + start, caret_col - start,
+                                      l->text_body);
+                caret_y = ty;
+            }
+        }
     }
+
+    *c = saved;
 
     if (cursor_on) {
         int cursor_h = l->text_body + l->text_body / 3;
 
-        fill_rect(c, cursor_x + 1, text_y - l->text_body / 4, 2, cursor_h,
+        fill_rect(c, caret_x + 1, caret_y - l->text_body / 4, 2, cursor_h,
                   COL_PURPLE_HI);
     }
 
@@ -1729,6 +1971,7 @@ static void open_chat(AppState *app, int scroll_top)
     app->screen = SCREEN_CHAT;
     app->show_suggestions = 0;
     app->menu_index = scroll_top ? 1 : 0;
+    app->input_cursor = app->input_len;
 
     /* The history view clamps the offset to the real content height. */
     app->scroll = scroll_top ? (1 << 28) : 0;
@@ -1815,6 +2058,7 @@ static void handle_event(AppState *app, const InputEvent *ev)
                     }
                 }
                 app->show_suggestions = 0;
+                app->input_cursor = app->input_len;
                 break;
             case EV_CANCEL:
             case EV_TRIANGLE:
@@ -1832,6 +2076,21 @@ static void handle_event(AppState *app, const InputEvent *ev)
             break;
         case EV_BACKSPACE:
             input_backspace(app);
+            break;
+        case EV_DELETE:
+            input_delete(app);
+            break;
+        case EV_LEFT:
+            input_move_left(app);
+            break;
+        case EV_RIGHT:
+            input_move_right(app);
+            break;
+        case EV_HOME:
+            input_home(app);
+            break;
+        case EV_END:
+            input_end(app);
             break;
         case EV_NEWLINE:
             input_append(app, '\n');
@@ -1877,6 +2136,171 @@ static void handle_event(AppState *app, const InputEvent *ev)
 }
 
 /* ------------------------------------------------------------------------- */
+/* Repaint regions                                                           */
+/* ------------------------------------------------------------------------- */
+/* The scene is always drawn with the same code, but clipped to the rectangle
+ * a change can actually touch. A caret blink or a menu move then costs a few
+ * thousand pixels instead of a full 1280x720 repaint, which is what keeps the
+ * pad responsive while the UI is otherwise idle. */
+
+static int g_current_buffer;      /* display buffer that is not on screen */
+static int g_need_repaint;        /* the whole frame must be rebuilt */
+static volatile int g_menu_open;  /* XMB overlay is on top of the application */
+
+static Rect rect_make(int x, int y, int w, int h)
+{
+    Rect r;
+
+    r.x = x;
+    r.y = y;
+    r.w = w;
+    r.h = h;
+    return r;
+}
+
+static Rect rect_union(Rect a, Rect b)
+{
+    int x0, y0, x1, y1;
+
+    if (a.w <= 0 || a.h <= 0)
+        return b;
+    if (b.w <= 0 || b.h <= 0)
+        return a;
+
+    x0 = a.x < b.x ? a.x : b.x;
+    y0 = a.y < b.y ? a.y : b.y;
+    x1 = (a.x + a.w) > (b.x + b.w) ? (a.x + a.w) : (b.x + b.w);
+    y1 = (a.y + a.h) > (b.y + b.h) ? (a.y + a.h) : (b.y + b.h);
+
+    return rect_make(x0, y0, x1 - x0, y1 - y0);
+}
+
+static Rect region_full(int w, int h)
+{
+    return rect_make(0, 0, w, h);
+}
+
+static Rect region_header(const Layout *l)
+{
+    return rect_make(0, 0, l->w, l->header_h + 2);
+}
+
+static Rect region_sidebar(const Layout *l)
+{
+    int h = 3 * (l->item_h + l->item_gap) + l->item_h + 8;
+
+    return rect_make(l->side_x - 4, l->side_y - 4, l->side_w + 8, h);
+}
+
+static Rect region_history(const Layout *l)
+{
+    int h = l->input_y - l->panel_y - l->text_small;
+
+    return rect_make(l->panel_x - 4, l->panel_y - 4, l->panel_w + 8, h + 8);
+}
+
+static Rect region_input(const Layout *l)
+{
+    return rect_make(l->panel_x - 6, l->input_y - 6, l->panel_w + 12,
+                     l->input_h + 12);
+}
+
+/* Which part of the screen an event can change. Anything not listed here
+ * falls back to a full repaint, which is always correct, just slower. */
+static Rect dirty_for_event(const AppState *app, const InputEvent *ev,
+                            const Layout *l, int width, int height)
+{
+    Rect full = region_full(width, height);
+
+    if (app->screen == SCREEN_MENU) {
+        switch (ev->type) {
+        case EV_UP:
+        case EV_DOWN:
+        case EV_SCROLL_UP:
+        case EV_SCROLL_DOWN:
+        case EV_PAGE_UP:
+        case EV_PAGE_DOWN:
+            return region_sidebar(l);
+        default:
+            return full;
+        }
+    }
+
+    if (app->screen != SCREEN_CHAT || app->show_suggestions)
+        return full;
+
+    switch (ev->type) {
+    case EV_TEXT:
+    case EV_BACKSPACE:
+    case EV_DELETE:
+    case EV_LEFT:
+    case EV_RIGHT:
+    case EV_HOME:
+    case EV_END:
+    case EV_NEWLINE:
+    case EV_SQUARE:
+        return region_input(l);
+    case EV_UP:
+    case EV_DOWN:
+    case EV_SCROLL_UP:
+    case EV_SCROLL_DOWN:
+    case EV_PAGE_UP:
+    case EV_PAGE_DOWN:
+        return region_history(l);
+    default:
+        return full;
+    }
+}
+
+/* Draw 'area' into the free buffer, flip it, and mirror the same rectangle
+ * into the buffer that was just released, so both stay identical and the next
+ * partial repaint starts from a correct picture on either of them. */
+static void paint(AppState *app, const Layout *l, Rect area, unsigned frame,
+                  int cursor_on, int circle_percent, int width, int height)
+{
+    Canvas c;
+    int back = g_current_buffer;
+    u32 *src;
+    u32 *dst;
+    int row;
+
+    if (area.x < 0) {
+        area.w += area.x;
+        area.x = 0;
+    }
+    if (area.y < 0) {
+        area.h += area.y;
+        area.y = 0;
+    }
+    if (area.x + area.w > width)
+        area.w = width - area.x;
+    if (area.y + area.h > height)
+        area.h = height - area.y;
+    if (area.w <= 0 || area.h <= 0)
+        return;
+
+    fb_wait();
+
+    canvas_begin(&c, back, width, height);
+    canvas_clip(&c, area.x, area.y, area.w, area.h);
+    render_scene(&c, l, app, frame, cursor_on, circle_percent,
+                 (u16)width, (u16)height);
+
+    fb_present(back);
+
+    src = fb_buffer_ptr(back);
+    dst = fb_buffer_ptr(back ^ 1);
+    if (src != NULL && dst != NULL) {
+        for (row = area.y; row < area.y + area.h; row++)
+            memcpy(dst + (size_t)row * width + area.x,
+                   src + (size_t)row * width + area.x,
+                   (size_t)area.w * sizeof(u32));
+    }
+
+    g_current_buffer = back ^ 1;
+}
+
+/* ------------------------------------------------------------------------- */
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
 static s32 g_sysutil_slot = -1;
@@ -1887,8 +2311,16 @@ static void sysutil_callback(u64 status, u64 param, void *userdata)
     (void)userdata;
 
     /* XMB quit request. The controller path is the Circle hold in input.c. */
-    if (status == SYSUTIL_EXIT_GAME)
+    if (status == SYSUTIL_EXIT_GAME) {
         input_request_quit();
+    } else if (status == SYSUTIL_MENU_OPEN) {
+        /* The XMB overlay takes the display: stop drawing and flipping until
+         * it closes, otherwise the overlay crawls. */
+        g_menu_open = 1;
+    } else if (status == SYSUTIL_MENU_CLOSE) {
+        g_menu_open = 0;
+        g_need_repaint = 1;
+    }
 }
 
 /* Without a registered callback a quit request from the XMB is not handled
@@ -1958,7 +2390,6 @@ int main(void)
 {
     u16 width = 0, height = 0;
     unsigned frame = 0;
-    int current = 0;
     u64 credits_start = 0;
     int hold_credits = 0;
     int cursor_on = 0;
@@ -2010,17 +2441,12 @@ int main(void)
 
     credits_start = (u64)sysGetSystemTime();
 
-    /* One draw per changed frame: the loop below only redraws when something
-     * actually changed, which keeps the PPU idle instead of repainting the
-     * whole screen 60 times a second. */
-    {
-        Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
-
-        render_scene(&canvas, &layout, &app, frame++, cursor_on,
-                     input_circle_percent(), width, height);
-    }
-    fb_present(0);
-    current = 1;
+    /* First frame: the whole screen, and both display buffers end up with the
+     * same picture because paint() mirrors the rectangle it drew. */
+    g_current_buffer = 0;
+    paint(&app, &layout, region_full((int)width, (int)height), frame, 0, 0,
+          (int)width, (int)height);
+    frame++;
     boot_log("boot: first frame presented");
 
     /* The keyboard comes up only after the UI is on screen, and never aborts
@@ -2028,67 +2454,97 @@ int main(void)
     input_init_keyboard();
     boot_log("boot: keyboard step complete");
 
+    last_circle = input_circle_percent();
+    last_kb = input_keyboard_connected();
+    last_pad = input_pad_connected();
+
     while (!input_quit_requested()) {
-        Canvas canvas = { fb_buffer_ptr(current), (int)width, (int)height };
-        InputEvent events[16];
+        InputEvent events[32];
         int count;
         int i;
-        int dirty = 0;
+        Rect dirty = rect_make(0, 0, 0, 0);
+        Screen screen_before;
         u64 now;
         int blink;
         int percent;
 
         sysUtilCheckCallback();
 
-        count = input_poll(events, 16);
-        for (i = 0; i < count; i++) {
-            handle_event(&app, &events[i]);
-            dirty = 1;
+        if (g_menu_open) {
+            /* Input is paused and nothing is drawn while the overlay is up. */
+            input_pause();
+            g_need_repaint = 1;
+            usleep(10000);
+            continue;
         }
+
+        if (g_need_repaint) {
+            g_need_repaint = 0;
+            input_pause();
+            dirty = region_full((int)width, (int)height);
+        }
+
+        screen_before = app.screen;
+
+        count = input_poll(events, 32);
+        for (i = 0; i < count; i++) {
+            dirty = rect_union(dirty,
+                               dirty_for_event(&app, &events[i], &layout,
+                                               (int)width, (int)height));
+            handle_event(&app, &events[i]);
+        }
+
+        if (app.screen != screen_before)
+            dirty = region_full((int)width, (int)height);
 
         now = (u64)sysGetSystemTime();
 
         if (app.screen == SCREEN_CREDITS) {
-            if (!hold_credits && now - credits_start >= 4000000ULL)
+            if (!hold_credits && now - credits_start >= 4000000ULL) {
                 app.screen = SCREEN_MENU;
+                dirty = region_full((int)width, (int)height);
+            }
             frame++;
         }
 
         blink = (int)((now / 500000ULL) & 1ULL);
         if (blink != cursor_on) {
             cursor_on = blink;
-            dirty = 1;
+
+            if (app.screen == SCREEN_CREDITS)
+                dirty = rect_union(dirty,
+                                   region_full((int)width, (int)height));
+            else if (app.screen == SCREEN_CHAT && !app.show_suggestions)
+                dirty = rect_union(dirty, region_input(&layout));
         }
 
         percent = input_circle_percent();
         if (percent != last_circle) {
             last_circle = percent;
-            dirty = 1;
+            dirty = rect_union(dirty, region_header(&layout));
         }
 
-        if (input_keyboard_connected() != last_kb) {
+        if (input_keyboard_connected() != last_kb ||
+            input_pad_connected() != last_pad) {
             last_kb = input_keyboard_connected();
-            dirty = 1;
-        }
-
-        if (input_pad_connected() != last_pad) {
             last_pad = input_pad_connected();
-            dirty = 1;
+            dirty = region_full((int)width, (int)height);
         }
 
-        if (dirty) {
-            fb_wait();
-            render_scene(&canvas, &layout, &app, frame, cursor_on, percent,
-                         width, height);
-            fb_present(current);
-            current ^= 1;
+        if (dirty.w > 0 && dirty.h > 0) {
+            /* Past half the screen a single full repaint is cheaper. */
+            if ((long)dirty.w * dirty.h > (long)width * height / 2)
+                dirty = region_full((int)width, (int)height);
+
+            paint(&app, &layout, dirty, frame, cursor_on, percent,
+                  (int)width, (int)height);
             frame++;
         } else {
-            /* Idle: no drawing, no flip, no busy waiting. */
-            usleep(8000);
+            /* Idle: no drawing, no flip and a short sleep instead of a busy
+             * wait. Input is still polled about 100 times per second. */
+            usleep(4000);
         }
     }
-
 
     if (g_sysutil_slot >= 0)
         sysUtilUnregisterCallback(g_sysutil_slot);
