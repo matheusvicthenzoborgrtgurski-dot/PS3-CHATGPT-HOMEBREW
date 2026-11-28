@@ -1126,7 +1126,6 @@ static void draw_header(Canvas *c, const Layout *l, const char *subtitle,
     int box_x = c->width - m - box_w;
     int box_y = m;
     int ring_r, ring_cx, ring_cy;
-    char pct[16];
 
     draw_line(c, m, m + l->text_tiny / 2, l->text_title, COL_WHITE,
               "PS3 CHATGPT");
@@ -1148,18 +1147,17 @@ static void draw_header(Canvas *c, const Layout *l, const char *subtitle,
     ring_cy = box_y + box_h / 2;
 
     draw_ring(c, ring_cx, ring_cy, ring_r + 3, 1, COL_GLOW);
-    draw_ring(c, ring_cx, ring_cy, ring_r, 4, COL_PURPLE_DK);
+    draw_ring(c, ring_cx, ring_cy, ring_r, 7, COL_PURPLE_DK);
+    draw_progress_ring(c, ring_cx, ring_cy, ring_r, 9, circle_progress,
+                       COL_GLOW);
     draw_progress_ring(c, ring_cx, ring_cy, ring_r, 4, circle_progress,
                        COL_PURPLE_HI);
 
-    snprintf(pct, sizeof(pct), "%d%%", circle_progress / 10);
-    {
-        int pw = line_width(l->text_tiny, pct);
-
-        draw_line(c, ring_cx - pw / 2,
-                  ring_cy - l->text_tiny / 2 - 1, l->text_tiny,
-                  circle_progress > 0 ? COL_WHITE : COL_DIM, pct);
-    }
+    /* Clean central core: no percentage or numeric label. */
+    draw_ring(c, ring_cx, ring_cy, ring_r / 3, 2,
+              circle_progress > 0 ? COL_PURPLE_HI : COL_PURPLE_DK);
+    fill_rect(c, ring_cx - 2, ring_cy - 2, 4, 4,
+              circle_progress > 0 ? COL_WHITE : COL_DIM);
 
     {
         int tx = ring_cx + ring_r + box_h / 6;
@@ -2580,10 +2578,76 @@ int main(void)
 
         count = input_poll(events, 32);
         for (i = 0; i < count; i++) {
-            dirty = rect_union(dirty,
-                               dirty_for_event(&app, &events[i], &layout,
-                                               (int)width, (int)height));
-            handle_event(&app, &events[i]);
+            if (events[i].type == EV_MOUSE_CLICK) {
+                int mx = events[i].x;
+                int my = events[i].y;
+
+                /* The right mouse button behaves like a normal confirm. */
+                if (app.screen == SCREEN_MENU &&
+                    mx >= layout.side_x && mx < layout.side_x + layout.side_w) {
+                    int row = my - layout.side_y;
+                    int step = layout.item_h + layout.item_gap;
+                    if (row >= 0 && step > 0) {
+                        int index = row / step;
+                        if (index < 4 && row % step < layout.item_h) {
+                            app.menu_index = index;
+                            events[i].type = EV_CONFIRM;
+                        } else {
+                            events[i].type = EV_NONE;
+                        }
+                    } else {
+                        events[i].type = EV_NONE;
+                    }
+                } else if (app.screen == SCREEN_SETTINGS) {
+                    events[i].type = EV_CONFIRM;
+                } else if (app.screen == SCREEN_CHAT &&
+                           app.show_suggestions) {
+                    int sy = layout.input_y - layout.input_h - 8;
+                    int card_h = layout.text_body * 2 + layout.text_small;
+                    int sh = 4 * (card_h + layout.text_small) +
+                             layout.text_title + layout.text_small * 3;
+                    int first_y;
+                    sy = clamp_int(sy - sh, layout.panel_y, sy - sh);
+                    if (sy + sh > layout.input_y - 8)
+                        sh = layout.input_y - 8 - sy;
+                    first_y = sy + layout.text_title + layout.text_small;
+                    if (mx >= layout.panel_x &&
+                        mx < layout.panel_x + layout.panel_w &&
+                        my >= first_y) {
+                        int row = my - first_y;
+                        int index = row / (card_h + layout.text_small);
+                        if (index >= 0 && index < 4 &&
+                            row % (card_h + layout.text_small) < card_h) {
+                            app.suggestion_index = index;
+                            events[i].type = EV_CONFIRM;
+                        } else {
+                            events[i].type = EV_NONE;
+                        }
+                    } else {
+                        events[i].type = EV_NONE;
+                    }
+                } else if (app.screen == SCREEN_CHAT) {
+                    int pad = layout.text_body;
+                    int btn_w = layout.panel_w * 190 / 1000;
+                    int bx = layout.panel_x + layout.panel_w - pad - btn_w;
+                    int by = layout.input_y + pad;
+                    int bh = layout.input_h - pad * 2;
+                    if (mx >= bx && mx < bx + btn_w &&
+                        my >= by && my < by + bh)
+                        events[i].type = EV_SUBMIT;
+                    else
+                        events[i].type = EV_NONE;
+                } else {
+                    events[i].type = EV_NONE;
+                }
+            }
+
+            if (events[i].type != EV_NONE) {
+                dirty = rect_union(dirty,
+                                   dirty_for_event(&app, &events[i], &layout,
+                                                   (int)width, (int)height));
+                handle_event(&app, &events[i]);
+            }
         }
 
         if (app.screen != screen_before)
