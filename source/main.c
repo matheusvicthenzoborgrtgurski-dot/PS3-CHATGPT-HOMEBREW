@@ -536,20 +536,47 @@ static void poll_pad(void)
     padInfo info;
     padData data;
     unsigned i;
+    int circle_pressed = 0;
 
     memset(&info, 0, sizeof(info));
     memset(&data, 0, sizeof(data));
 
-    if (ioPadGetInfo(&info) != 0)
-        return;
+    if (ioPadGetInfo(&info) == 0) {
+        for (i = 0; i < PAD_PORTS; i++) {
+            if (info.status[i] == 0)
+                continue;
 
-    for (i = 0; i < PAD_PORTS; i++) {
-        if (info.status[i] == 0)
-            continue;
-        if (ioPadGetData(i, &data) != 0)
-            continue;
-        if (data.BTN_START)
-            g_running = 0;
+            if (ioPadGetData(i, &data) != 0)
+                continue;
+
+            circle_pressed = data.BTN_CIRCLE ? 1 : 0;
+            break;
+        }
+    }
+
+    if (circle_pressed) {
+        if (!g_circle_was_pressed) {
+            g_circle_press_start = sysGetSystemTime();
+            g_circle_was_pressed = 1;
+        }
+
+        {
+            u64 elapsed = sysGetSystemTime() - g_circle_press_start;
+
+            g_exit_countdown = (int)((elapsed * 100ULL) / 5000000ULL);
+
+            if (g_exit_countdown > 100)
+                g_exit_countdown = 100;
+
+            if (elapsed >= 5000000ULL)
+                g_running = 0;
+        }
+    } else {
+        if (g_circle_was_pressed && g_exit_countdown < 100)
+            g_circle_back_pending = 1;
+
+        g_circle_was_pressed = 0;
+        g_exit_countdown = 0;
     }
 }
 
