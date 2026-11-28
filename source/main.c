@@ -2995,7 +2995,7 @@ int main(void)
 
         if (app.screen == SCREEN_CREDITS) {
             if (!hold_credits && now - credits_start >= 4000000ULL) {
-                app.screen = SCREEN_MENU;
+                app.screen = SCREEN_CHAT;
                 dirty = region_full((int)width, (int)height);
             }
             frame++;
