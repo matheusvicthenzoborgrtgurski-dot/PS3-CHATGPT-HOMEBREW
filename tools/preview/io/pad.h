@@ -12,6 +12,11 @@ typedef struct {
 typedef struct {
     unsigned int BTN_START;
     unsigned int BTN_CROSS;
+    unsigned int BTN_CIRCLE;
+    unsigned int BTN_UP;
+    unsigned int BTN_DOWN;
+    unsigned int BTN_LEFT;
+    unsigned int BTN_RIGHT;
 } padData;
 
 static inline int ioPadInit(int max) { (void)max; return 0; }
