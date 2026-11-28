@@ -14,6 +14,9 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+/* FreeType persistent runtime */
+static FT_Library g_ft_library = NULL;
+static FT_Face g_ft_face = NULL;
 
 #include <ppu-types.h>
 #include <sysutil/video.h>
