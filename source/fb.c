@@ -28,11 +28,11 @@
 static gcmContextData *g_ctx;
 static void *g_host;
 static fbBuffer g_buffers[FB_MAX_BUFFERS];
-/* FreeType runtime initialization test. */
-int fb_freetype_test(void)
+/* FreeType font loading test. */
+int fb_freetype_test(const char *font_path)
 {
     FT_Library library;
-    FT_Int major = 0, minor = 0, patch = 0;
+    FT_Face face;
     FT_Error error;
 
     error = FT_Init_FreeType(&library);
@@ -42,12 +42,20 @@ int fb_freetype_test(void)
         return -1;
     }
 
-    FT_Library_Version(library, &major, &minor, &patch);
+    error = FT_New_Face(library, font_path, 0, &face);
 
-    printf("freetype: runtime ready, version %d.%d.%d\n",
-           (int)major, (int)minor, (int)patch);
+    if (error != 0) {
+        printf("freetype: font load failed (%d)\n", (int)error);
+        FT_Done_FreeType(library);
+        return -1;
+    }
 
+    printf("freetype: font loaded: %s\n",
+           face->family_name ? face->family_name : "Unknown");
+
+    FT_Done_Face(face);
     FT_Done_FreeType(library);
+
     return 0;
 }
 static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)
