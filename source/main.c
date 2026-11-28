@@ -2581,25 +2581,27 @@ int main(void)
             if (events[i].type == EV_MOUSE_CLICK) {
                 int mx = events[i].x;
                 int my = events[i].y;
+                int step = layout.item_h + layout.item_gap;
 
-                /* The right mouse button behaves like a normal confirm. */
-                if (app.screen == SCREEN_MENU &&
-                    mx >= layout.side_x && mx < layout.side_x + layout.side_w) {
+                /*
+                 * The sidebar stays visible on menu, chat and settings.
+                 * Route its four rows through the same menu activation path
+                 * as the controller, regardless of the current screen.
+                 */
+                if (mx >= layout.side_x &&
+                    mx < layout.side_x + layout.side_w &&
+                    my >= layout.side_y && step > 0) {
                     int row = my - layout.side_y;
-                    int step = layout.item_h + layout.item_gap;
-                    if (row >= 0 && step > 0) {
-                        int index = row / step;
-                        if (index < 4 && row % step < layout.item_h) {
-                            app.menu_index = index;
-                            events[i].type = EV_CONFIRM;
-                        } else {
-                            events[i].type = EV_NONE;
-                        }
+                    int index = row / step;
+
+                    if (index >= 0 && index < 4 &&
+                        row % step < layout.item_h) {
+                        app.menu_index = index;
+                        app.screen = SCREEN_MENU;
+                        events[i].type = EV_CONFIRM;
                     } else {
                         events[i].type = EV_NONE;
                     }
-                } else if (app.screen == SCREEN_SETTINGS) {
-                    events[i].type = EV_CONFIRM;
                 } else if (app.screen == SCREEN_CHAT &&
                            app.show_suggestions) {
                     int sy = layout.input_y - layout.input_h - 8;
@@ -2607,13 +2609,26 @@ int main(void)
                     int sh = 4 * (card_h + layout.text_small) +
                              layout.text_title + layout.text_small * 3;
                     int first_y;
+                    int panel_bottom;
+
                     sy = clamp_int(sy - sh, layout.panel_y, sy - sh);
                     if (sy + sh > layout.input_y - 8)
                         sh = layout.input_y - 8 - sy;
                     first_y = sy + layout.text_title + layout.text_small;
+                    panel_bottom = sy + sh;
+
                     if (mx >= layout.panel_x &&
                         mx < layout.panel_x + layout.panel_w &&
-                        my >= first_y) {
+                        my >= sy && my < first_y) {
+                        /* Close affordance in the suggestions panel header. */
+                        app.show_suggestions = 0;
+                        dirty = rect_union(dirty,
+                                           region_full((int)width,
+                                                       (int)height));
+                        events[i].type = EV_NONE;
+                    } else if (mx >= layout.panel_x &&
+                               mx < layout.panel_x + layout.panel_w &&
+                               my >= first_y && my < panel_bottom) {
                         int row = my - first_y;
                         int index = row / (card_h + layout.text_small);
                         if (index >= 0 && index < 4 &&
@@ -2632,12 +2647,26 @@ int main(void)
                     int bx = layout.panel_x + layout.panel_w - pad - btn_w;
                     int by = layout.input_y + pad;
                     int bh = layout.input_h - pad * 2;
+                    int field_x = layout.panel_x + pad;
+                    int field_w = layout.panel_w - pad * 3 - btn_w;
+                    int field_y = layout.input_y + pad;
+                    int field_h = layout.input_h - pad * 2;
+
                     if (mx >= bx && mx < bx + btn_w &&
-                        my >= by && my < by + bh)
+                        my >= by && my < by + bh) {
                         events[i].type = EV_SUBMIT;
-                    else
+                    } else if (mx >= field_x &&
+                               mx < field_x + field_w &&
+                               my >= field_y && my < field_y + field_h) {
+                        /* Focus the editor; typing continues at the caret. */
+                        app.input_cursor = app.input_len;
+                        dirty = rect_union(dirty, region_input(&layout));
                         events[i].type = EV_NONE;
+                    } else {
+                        events[i].type = EV_NONE;
+                    }
                 } else {
+                    /* Non-interactive settings/info panels do not dismiss. */
                     events[i].type = EV_NONE;
                 }
             }
