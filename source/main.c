@@ -765,107 +765,15 @@ static int utf8_count(const char *s)
 /* ------------------------------------------------------------------------- */
 /* Background                                                                */
 /* ------------------------------------------------------------------------- */
-/* A pre-rendered RGB565 texture is loaded once at startup. Only the clipped
- * repaint area is converted to the XRGB framebuffer, so idle frames do no
- * work and mouse/input partial repaints stay bounded. */
-#define UI_BG_WIDTH  1280
-#define UI_BG_HEIGHT 720
-#define UI_BG_PATH "/dev_hdd0/game/CHATGPT01/USRDIR/ui/ps3chatgpt_background_1280x720_rgb565.raw"
-
-/* Cached in framebuffer-native XRGB format. RGB565 is converted once
- * during startup, not again on every dirty-region repaint. */
-static u32 *g_background_xrgb;
-
-static int load_ui_background(void)
-{
-    FILE *file;
-    size_t pixels_count = (size_t)UI_BG_WIDTH * UI_BG_HEIGHT;
-    size_t raw_bytes = pixels_count * 2;
-    unsigned char *raw = (unsigned char *)malloc(raw_bytes);
-    u32 *converted;
-    size_t i;
-
-    if (raw == NULL)
-        return -1;
-
-    file = fopen(UI_BG_PATH, "rb");
-    if (file == NULL) {
-        free(raw);
-        return -1;
-    }
-
-    if (fread(raw, 1, raw_bytes, file) != raw_bytes) {
-        fclose(file);
-        free(raw);
-        return -1;
-    }
-    fclose(file);
-
-    converted = (u32 *)malloc(pixels_count * sizeof(u32));
-    if (converted == NULL) {
-        free(raw);
-        return -1;
-    }
-
-    for (i = 0; i < pixels_count; i++) {
-        u16 pixel = (u16)(raw[i * 2] | ((u16)raw[i * 2 + 1] << 8));
-        u32 r = (pixel >> 11) & 0x1F;
-        u32 g = (pixel >> 5) & 0x3F;
-        u32 b = pixel & 0x1F;
-
-        r = (r << 3) | (r >> 2);
-        g = (g << 2) | (g >> 4);
-        b = (b << 3) | (b >> 2);
-        converted[i] = (r << 16) | (g << 8) | b;
-    }
-
-    free(raw);
-    g_background_xrgb = converted;
-    return 0;
-}
-
+/* Solid black background: fill only the clipped repaint region. */
 static void fill_background(Canvas *c)
 {
-    int y, x;
-
-    if (g_background_xrgb != NULL) {
-        /* The normal PS3 mode is 1280x720: copy clipped scanlines directly.
-         * Keep a nearest-neighbour fallback for other supported resolutions. */
-        if (c->width == UI_BG_WIDTH && c->height == UI_BG_HEIGHT) {
-            for (y = c->clip_y0; y < c->clip_y1; y++) {
-                u32 *dst = c->pixels + (size_t)y * c->width + c->clip_x0;
-                const u32 *src = g_background_xrgb +
-                    (size_t)y * UI_BG_WIDTH + c->clip_x0;
-                memcpy(dst, src, (size_t)(c->clip_x1 - c->clip_x0) *
-                       sizeof(u32));
-            }
-        } else {
-            for (y = c->clip_y0; y < c->clip_y1; y++) {
-                int sy = (int)((long)y * UI_BG_HEIGHT / c->height);
-                u32 *row = c->pixels + (size_t)y * c->width;
-                const u32 *src = g_background_xrgb +
-                    (size_t)sy * UI_BG_WIDTH;
-
-                for (x = c->clip_x0; x < c->clip_x1; x++) {
-                    int sx = (int)((long)x * UI_BG_WIDTH / c->width);
-                    row[x] = src[sx];
-                }
-            }
-        }
-        return;
-    }
-
-    /* Safe fallback if the texture is missing or cannot be read. */
+    int y;
     for (y = c->clip_y0; y < c->clip_y1; y++) {
-        int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
-        int r = 4 + (t * 9) / 255;
-        int g = 2 + (t * 5) / 255;
-        int b = 10 + (t * 22) / 255;
-        u32 color = ((u32)r << 16) | ((u32)g << 8) | (u32)b;
         u32 *row = c->pixels + (size_t)y * c->width;
-
+        int x;
         for (x = c->clip_x0; x < c->clip_x1; x++)
-            row[x] = color;
+            row[x] = 0x00000000u;
     }
 }
 
@@ -2799,11 +2707,6 @@ int main(void)
 
     boot_log("boot: framebuffer ready");
 
-    rc = load_ui_background();
-    printf("PS3 CHATGPT: UI background %s\\n",
-           rc == 0 ? "loaded" : "not found - gradient fallback");
-    fflush(stdout);
-
     rc = fb_freetype_test(
         "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf");
     g_freetype_ok = (rc == 0);
@@ -3087,8 +2990,6 @@ int main(void)
 
     input_shutdown();
     fb_shutdown();
-    free(g_background_xrgb);
-    g_background_xrgb = NULL;
 
     printf("PS3 CHATGPT: exiting\n");
     fflush(stdout);
