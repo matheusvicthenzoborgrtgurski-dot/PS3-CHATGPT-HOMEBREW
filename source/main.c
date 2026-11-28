@@ -564,34 +564,40 @@ static void draw_frame(Canvas *c)
 
 static void render(Canvas *c, unsigned frame)
 {
-    static const char SUBTITLE[] = "PHASE 0 - BOOT VERIFICATION COMPLETE";
-    static const char FOOTER_LEFT[] = "HEN 4.93 / HFW - PS3 SUPER SLIM";
-    static const char FOOTER_RIGHT[] = "START PARA SAIR";
-
-    int margin, small, header_size, main_size, sub_size;
-    int line_w, line_y, sub_y, foot_y;
-    int blink;
-
     fill_background(c);
     draw_frame(c);
 
-    margin = c->width / 40;
-    if (margin < 8)
-        margin = 8;
+    if (g_screen == 0) {
+        draw_sidebar(c);
+        draw_chat_area(c, frame);
+    } else {
+        int small = c->height / 360;
+        int margin = c->width / 30;
 
-    /* Header row */
-    small = c->height / 360;
-    if (small < 1)
-        small = 1;
-    header_size = FONT_UNIT * small;
-    draw_line(c, margin, margin, header_size, COL_DIM, "PS3 CHATGPT // HOMEBREW");
+        if (small < 1)
+            small = 1;
 
-    {
-        const char *tag = "PHASE 0";
-        int w = line_width(header_size, tag);
+        draw_sidebar(c);
 
-        draw_line(c, c->width - margin - w, margin, header_size, COL_AMBER, tag);
+        draw_line_centered(
+            c, c->height / 3,
+            FONT_UNIT * small * 2,
+            COL_WHITE, "PS3 CHATGPT SETTINGS"
+        );
+
+        draw_line_centered(
+            c, c->height / 2,
+            FONT_UNIT * small,
+            COL_CYAN, "SETTINGS AND OPTIONS"
+        );
+
+        draw_line_centered(
+            c, c->height * 2 / 3,
+            FONT_UNIT * small,
+            COL_DIM, "CIRCLE: BACK"
+        );
     }
+}
 
     /* Main statement, sized so it always fits the screen width. */
     main_size = main_line_size(c->width);
