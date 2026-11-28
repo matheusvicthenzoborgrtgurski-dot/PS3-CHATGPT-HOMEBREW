@@ -540,6 +540,11 @@ static void poll_pad(void)
     padData data;
     unsigned i;
     int circle_pressed = 0;
+    int up_pressed = 0;
+    int down_pressed = 0;
+    int left_pressed = 0;
+    int right_pressed = 0;
+    int x_pressed = 0;
 
     memset(&info, 0, sizeof(info));
     memset(&data, 0, sizeof(data));
