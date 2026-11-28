@@ -2143,7 +2143,8 @@ static void handle_event(AppState *app, const InputEvent *ev)
  * thousand pixels instead of a full 1280x720 repaint, which is what keeps the
  * pad responsive while the UI is otherwise idle. */
 
-static int g_current_buffer;      /* display buffer that is not on screen */
+static int g_current_buffer;
+static int g_have_presented;      /* display buffer that is not on screen */
 static int g_need_repaint;        /* the whole frame must be rebuilt */
 static volatile int g_menu_open;  /* XMB overlay is on top of the application */
 
@@ -2279,7 +2280,9 @@ static void paint(AppState *app, const Layout *l, Rect area, unsigned frame,
     if (area.w <= 0 || area.h <= 0)
         return;
 
-    fb_wait();
+    /* No completed flip exists before the first frame. */
+    if (g_have_presented)
+        fb_wait();
 
     canvas_begin(&c, back, width, height);
     canvas_clip(&c, area.x, area.y, area.w, area.h);
@@ -2287,6 +2290,7 @@ static void paint(AppState *app, const Layout *l, Rect area, unsigned frame,
                  (u16)width, (u16)height);
 
     fb_present(back);
+    g_have_presented = 1;
 
     src = fb_buffer_ptr(back);
     dst = fb_buffer_ptr(back ^ 1);
