@@ -57,6 +57,7 @@ static int g_mouse_x;
 static int g_mouse_y;
 static int g_mouse_width = 1;
 static int g_mouse_height = 1;
+static u8 g_mouse_buttons_previous;
 
 static unsigned g_pad_latch[PAD_PORTS];
 
@@ -78,6 +79,8 @@ static void push_event(InputEvent *events, int *count, int max,
 
     events[*count].type = type;
     events[*count].codepoint = 0;
+    events[*count].x = 0;
+    events[*count].y = 0;
     (*count)++;
 }
 
@@ -90,6 +93,8 @@ static void push_text(InputEvent *events, int *count, int max, u32 codepoint)
 
     events[*count].type = EV_TEXT;
     events[*count].codepoint = codepoint;
+    events[*count].x = 0;
+    events[*count].y = 0;
     (*count)++;
 }
 
@@ -357,6 +362,7 @@ void input_init_mouse(int width, int height)
     g_mouse_y = g_mouse_height / 2;
     g_mouse_connected = 0;
     g_mouse_moved = 0;
+    g_mouse_buttons_previous = 0;
 
     rc = ioMouseInit(MOUSE_PORTS);
     g_mouse_ready = (rc == 0);
@@ -364,11 +370,12 @@ void input_init_mouse(int width, int height)
            g_mouse_ready ? "ok" : "unavailable", (unsigned)rc);
     fflush(stdout);
 
+    g_mouse_buttons_previous = 0;
     if (g_mouse_ready)
         (void)ioMouseClearBuf(0);
 }
 
-static void poll_mouse(void)
+static void poll_mouse(InputEvent *events, int *count, int max)
 {
     mouseInfo info;
     mouseData data;
@@ -383,11 +390,13 @@ static void poll_mouse(void)
     if (ioMouseGetInfo(&info) != 0 || info.connected == 0 ||
         info.status[0] == 0) {
         g_mouse_connected = 0;
+        g_mouse_buttons_previous = 0;
         return;
     }
 
     g_mouse_connected = 1;
     if (!was_connected) {
+        g_mouse_buttons_previous = 0;
         g_mouse_x = g_mouse_width / 2;
         g_mouse_y = g_mouse_height / 2;
         g_mouse_moved = 1;
@@ -409,6 +418,18 @@ static void poll_mouse(void)
             g_mouse_moved = 1;
         }
     }
+
+    /* PSL1GHT follows the CELL mouse bit layout: button 2 is the
+     * physical right button. Emit one normal UI click on its press edge. */
+    if ((data.buttons & (1u << 1)) &&
+        !(g_mouse_buttons_previous & (1u << 1)) && *count < max) {
+        push_event(events, count, max, EV_MOUSE_CLICK);
+        if (*count > 0) {
+            events[*count - 1].x = g_mouse_x;
+            events[*count - 1].y = g_mouse_y;
+        }
+    }
+    g_mouse_buttons_previous = data.buttons;
 }
 
 void input_init(void)
@@ -504,7 +525,7 @@ int input_poll(InputEvent *events, int max)
 
     poll_pad(events, &count, max);
     poll_keyboard(events, &count, max);
-    poll_mouse();
+    poll_mouse(events, &count, max);
 
     return count;
 }
