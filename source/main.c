@@ -887,33 +887,24 @@ static void compute_layout(Layout *l, int w, int h)
     l->w = w;
     l->h = h;
 
-    l->margin = h * 24 / 720;
-    if (l->margin < 8)
-        l->margin = 8;
+    l->margin = h * 28 / 720;
+    if (l->margin < 10)
+        l->margin = 10;
 
-    l->header_h = h * 84 / 720;
-    l->footer_h = h * 52 / 720;
-
-    l->side_x = l->margin;
-    l->side_y = l->header_h + h * 8 / 720;
-    l->side_w = w * 292 / 1280;
-    if (l->side_w < 180)
-        l->side_w = 180;
-
-    l->item_h = h * 62 / 720;
-    if (l->item_h < 30)
-        l->item_h = 30;
-    l->item_gap = h * 12 / 720;
-    if (l->item_gap < 5)
-        l->item_gap = 5;
-
-    l->panel_x = l->side_x + l->side_w + w * 16 / 1280;
-    l->panel_y = l->side_y;
-    l->panel_w = w - l->panel_x - l->margin;
-
-    l->input_h = h * 88 / 720;
-    if (l->input_h < 48)
-        l->input_h = 48;
+    /* Full-width, clean ChatGPT-style composition. */
+    l->header_h = h * 82 / 720;
+    l->footer_h = h * 12 / 720;
+    l->side_x = 0;
+    l->side_y = l->header_h;
+    l->side_w = 0;
+    l->item_h = h * 54 / 720;
+    l->item_gap = h * 10 / 720;
+    l->panel_x = l->margin;
+    l->panel_y = l->header_h + h * 18 / 720;
+    l->panel_w = w - 2 * l->margin;
+    l->input_h = h * 112 / 720;
+    if (l->input_h < 68)
+        l->input_h = 68;
     l->input_y = h - l->footer_h - l->margin - l->input_h;
 
     l->text_big = h * 44 / 720;
@@ -1286,11 +1277,8 @@ static void app_init(AppState *app)
     memset(app, 0, sizeof(*app));
     app->screen = SCREEN_CREDITS;
     app->menu_index = 0;
-
-    message_add(app, 1,
-                "Ol\u00e1! Este \u00e9 o PS3 CHATGPT em modo local. "
-                "Digite sua mensagem: o hist\u00f3rico fica no console e a "
-                "resposta da IA ser\u00e1 integrada em uma etapa posterior.");
+    /* The new home screen starts empty, like the approved reference. */
+    app->message_count = 0;
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2224,31 +2212,41 @@ static void draw_mouse_cursor(Canvas *c, int x, int y)
 /* ------------------------------------------------------------------------- */
 /* Scene                                                                     */
 /* ------------------------------------------------------------------------- */
+/* Minimal header and centered welcome message for the rebuilt home screen. */
+static void draw_new_header(Canvas *c, const Layout *l, int circle_progress)
+{
+    int x = l->margin;
+    int cy = l->header_h / 2;
+    int icon = l->text_title + 8;
+    int title_x = x + icon + l->text_small;
+
+    draw_ring(c, x + icon / 2, cy, icon / 2, 3, COL_PURPLE_HI);
+    draw_ring(c, x + icon / 2, cy, icon / 3, 2, COL_PURPLE);
+    draw_line(c, title_x, cy - l->text_title / 2, l->text_title,
+              COL_WHITE, "PS3");
+    title_x += line_width(l->text_title, "PS3") + l->text_small / 2;
+    draw_line(c, title_x, cy - l->text_title / 2, l->text_title,
+              COL_PURPLE_HI, "ChatGPT");
+    if (circle_progress > 0)
+        draw_progress_ring(c, c->width - l->margin - l->text_small,
+                           cy, l->text_small, 3, circle_progress,
+                           COL_PURPLE_HI);
+    fill_rect(c, 0, l->header_h - 1, c->width, 1, COL_BORDER);
+}
+
+static void draw_welcome_message(Canvas *c, const Layout *l)
+{
+    const char *msg = "Pronto quando voce quiser.";
+    int size = l->text_big;
+    int x = (l->w - line_width(size, msg)) / 2;
+    int y = l->panel_y + (l->input_y - l->panel_y) / 2 - size / 2;
+    draw_line(c, x, y, size, COL_WHITE, msg);
+}
+
 static void render_scene(Canvas *c, const Layout *l, AppState *app,
                          unsigned frame, int cursor_on, int circle_progress,
                          u16 width, u16 height)
 {
-    static const Hint MENU_HINTS[] = {
-        { 'X', COL_CYAN, "Selecionar" },
-        { 'O', COL_AMBER, "Voltar" },
-        { 'S', COL_PURPLE_HI, "Sugerir" },
-        { 'T', COL_GREEN, "Configurações" }
-    };
-    static const Hint CHAT_HINTS[] = {
-        { 'X', COL_CYAN, "Selecionar" },
-        { 'O', COL_AMBER, "Voltar" },
-        { 'S', COL_PURPLE_HI, "Limpar" },
-        { 'T', COL_GREEN, "Sugestões" }
-    };
-    int header_hit;
-    int sidebar_hit;
-    int footer_hit;
-    int main_h = l->h - l->footer_h - l->margin - l->panel_y;
-    int welcome_h = l->item_h * 3 / 2;
-    int welcome_y = l->h - l->footer_h - l->margin - welcome_h;
-    int welcome_hit;
-    char kb_status[40];
-
     if (g_layout_gen != width * 4096 + height) {
         g_layout_gen = width * 4096 + height;
         {
@@ -2264,80 +2262,41 @@ static void render_scene(Canvas *c, const Layout *l, AppState *app,
     }
 
     fill_background(c);
-    draw_corner_ticks(c, l, COL_PANEL);
+    if (canvas_intersects(c, 0, 0, l->w, l->header_h + 2))
+        draw_new_header(c, l, circle_progress);
 
-    header_hit = canvas_intersects(c, 0, 0, l->w, l->header_h + 2);
-    sidebar_hit = canvas_intersects(c, l->side_x - 4, l->side_y - 4,
-                                    l->side_w + 8,
-                                    3 * (l->item_h + l->item_gap) +
-                                    l->item_h + 8);
-    footer_hit = canvas_intersects(c, l->margin, l->h - l->footer_h,
-                                   l->w - 2 * l->margin, l->footer_h);
-    welcome_hit = canvas_intersects(c, l->side_x, welcome_y,
-                                    l->side_w, welcome_h);
-
-    if (app->screen == SCREEN_MENU) {
-        if (header_hit)
-            draw_header(c, l, "POWERED BY CHATGPT", circle_progress);
-        if (sidebar_hit)
-            draw_sidebar(c, l, app);
-        if (welcome_hit &&
-            welcome_y >= l->side_y + 4 * (l->item_h + l->item_gap))
-            draw_welcome_box(c, l);
+    if (app->screen == SCREEN_SETTINGS) {
         if (canvas_intersects(c, l->panel_x, l->panel_y,
-                              l->panel_w, main_h))
-            draw_menu_hero(c, l);
-        if (footer_hit) {
-            snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
-                     input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
-            draw_footer(c, l, MENU_HINTS, 4, kb_status,
-                        input_keyboard_connected());
-        }
-    } else if (app->screen == SCREEN_SETTINGS) {
-        if (header_hit)
-            draw_header(c, l, "CONFIGURAÇÕES LOCAIS", circle_progress);
-        if (sidebar_hit)
-            draw_sidebar(c, l, app);
-        if (canvas_intersects(c, l->panel_x, l->panel_y,
-                              l->panel_w, main_h))
+                              l->panel_w, l->input_y - l->panel_y))
             draw_settings(c, l, g_freetype_ok, width, height);
-        if (footer_hit) {
-            snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
-                     input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
-            draw_footer(c, l, MENU_HINTS, 4, kb_status,
-                        input_keyboard_connected());
-        }
-    } else {
-        if (header_hit)
-            draw_header(c, l, "CONVERSE, PERGUNTE, EXPLORE...", circle_progress);
-        if (sidebar_hit)
-            draw_sidebar(c, l, app);
-        if (canvas_intersects(c, l->panel_x - 4, l->panel_y - 4,
-                              l->panel_w + 8,
-                              l->input_y - l->panel_y - l->text_small + 8))
-            draw_history(c, l, app, l->panel_x, l->panel_y, l->panel_w,
-                         l->input_y - l->panel_y - l->text_small);
-        if (canvas_intersects(c, l->panel_x - 6, l->input_y - 6,
-                              l->panel_w + 12, l->input_h + 12))
-            draw_input(c, l, app, cursor_on);
-        if (footer_hit) {
-            snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
-                     input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
-            draw_footer(c, l, CHAT_HINTS, 4, kb_status,
-                        input_keyboard_connected());
-        }
-        if (app->show_suggestions) {
-            int sy = l->input_y - l->input_h - 8;
-            int card_h = l->text_body * 2 + l->text_small;
-            int sh = 4 * (card_h + l->text_small) + l->text_title +
-                     l->text_small * 3;
-            sy = clamp_int(sy - sh, l->panel_y, sy - sh);
-            if (sy + sh > l->input_y - 8)
-                sh = l->input_y - 8 - sy;
-            if (canvas_intersects(c, l->panel_x - 4, sy - 4,
-                                  l->panel_w + 8, sh + 8))
-                draw_suggestions(c, l, app);
-        }
+        return;
+    }
+
+    if (app->message_count == 0) {
+        if (canvas_intersects(c, l->panel_x, l->panel_y,
+                              l->panel_w, l->input_y - l->panel_y))
+            draw_welcome_message(c, l);
+    } else if (canvas_intersects(c, l->panel_x, l->panel_y,
+                                 l->panel_w, l->input_y - l->panel_y)) {
+        draw_history(c, l, app, l->panel_x, l->panel_y, l->panel_w,
+                     l->input_y - l->panel_y - l->text_small);
+    }
+
+    if (canvas_intersects(c, l->panel_x - 6, l->input_y - 6,
+                          l->panel_w + 12, l->input_h + 12))
+        draw_input(c, l, app, cursor_on);
+
+    if (app->show_suggestions) {
+        int sy = l->input_y - l->input_h - 8;
+        int card_h = l->text_body * 2 + l->text_small;
+        int sh = 4 * (card_h + l->text_small) + l->text_title +
+                 l->text_small * 3;
+        sy = clamp_int(sy - sh, l->panel_y, sy - sh);
+        if (sy + sh > l->input_y - 8)
+            sh = l->input_y - 8 - sy;
+        if (canvas_intersects(c, l->panel_x - 4, sy - 4,
+                              l->panel_w + 8, sh + 8))
+            draw_suggestions(c, l, app);
     }
 }
 
