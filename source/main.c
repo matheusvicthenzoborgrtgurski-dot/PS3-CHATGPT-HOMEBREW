@@ -2534,58 +2534,56 @@ static Rect dirty_for_event(const AppState *app, const InputEvent *ev,
     }
 }
 
-/* Draw 'area' into the free buffer, flip it, and mirror the same rectangle
- * into the buffer that was just released, so both stay identical and the next
- * partial repaint starts from a correct picture on either of them. */
+/* Paint independent dirty regions and perform one framebuffer flip. */
+static void paint_regions(AppState *app, const Layout *l, Rect *areas,
+                          int area_count, unsigned frame, int cursor_on,
+                          int circle_progress, int mouse_x, int mouse_y,
+                          int mouse_visible, int width, int height)
+{
+    Canvas c;
+    int back = g_current_buffer, i;
+    u32 *src, *dst;
+    if (areas == NULL || area_count <= 0) return;
+    for (i = 0; i < area_count; i++) {
+        Rect *a = &areas[i];
+        if (a->x < 0) { a->w += a->x; a->x = 0; }
+        if (a->y < 0) { a->h += a->y; a->y = 0; }
+        if (a->x + a->w > width) a->w = width - a->x;
+        if (a->y + a->h > height) a->h = height - a->y;
+    }
+    if (g_have_presented) fb_wait();
+    for (i = 0; i < area_count; i++) {
+        Rect *a = &areas[i];
+        if (a->w <= 0 || a->h <= 0) continue;
+        canvas_begin(&c, back, width, height);
+        canvas_clip(&c, a->x, a->y, a->w, a->h);
+        render_scene(&c, l, app, frame, cursor_on, circle_progress,
+                     (u16)width, (u16)height);
+        if (mouse_visible) draw_mouse_cursor(&c, mouse_x, mouse_y);
+    }
+    fb_present(back);
+    g_have_presented = 1;
+    src = fb_buffer_ptr(back);
+    dst = fb_buffer_ptr(back ^ 1);
+    if (src != NULL && dst != NULL) {
+        for (i = 0; i < area_count; i++) {
+            Rect *a = &areas[i];
+            int row;
+            if (a->w <= 0 || a->h <= 0) continue;
+            for (row = a->y; row < a->y + a->h; row++)
+                memcpy(dst + (size_t)row * width + a->x,
+                       src + (size_t)row * width + a->x,
+                       (size_t)a->w * sizeof(u32));
+        }
+    }
+    g_current_buffer = back ^ 1;
+}
 static void paint(AppState *app, const Layout *l, Rect area, unsigned frame,
                   int cursor_on, int circle_progress, int mouse_x, int mouse_y,
                   int mouse_visible, int width, int height)
 {
-    Canvas c;
-    int back = g_current_buffer;
-    u32 *src;
-    u32 *dst;
-    int row;
-
-    if (area.x < 0) {
-        area.w += area.x;
-        area.x = 0;
-    }
-    if (area.y < 0) {
-        area.h += area.y;
-        area.y = 0;
-    }
-    if (area.x + area.w > width)
-        area.w = width - area.x;
-    if (area.y + area.h > height)
-        area.h = height - area.y;
-    if (area.w <= 0 || area.h <= 0)
-        return;
-
-    /* No completed flip exists before the first frame. */
-    if (g_have_presented)
-        fb_wait();
-
-    canvas_begin(&c, back, width, height);
-    canvas_clip(&c, area.x, area.y, area.w, area.h);
-    render_scene(&c, l, app, frame, cursor_on, circle_progress,
-                 (u16)width, (u16)height);
-    if (mouse_visible)
-        draw_mouse_cursor(&c, mouse_x, mouse_y);
-
-    fb_present(back);
-    g_have_presented = 1;
-
-    src = fb_buffer_ptr(back);
-    dst = fb_buffer_ptr(back ^ 1);
-    if (src != NULL && dst != NULL) {
-        for (row = area.y; row < area.y + area.h; row++)
-            memcpy(dst + (size_t)row * width + area.x,
-                   src + (size_t)row * width + area.x,
-                   (size_t)area.w * sizeof(u32));
-    }
-
-    g_current_buffer = back ^ 1;
+    paint_regions(app, l, &area, 1, frame, cursor_on, circle_progress,
+                  mouse_x, mouse_y, mouse_visible, width, height);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2770,6 +2768,9 @@ int main(void)
     int mouse_y;
     int mouse_visible;
     int keyboard_activity = 0;
+        int cursor_dirty = 0;
+        Rect cursor_old = rect_make(0, 0, 0, 0);
+        Rect cursor_new = rect_make(0, 0, 0, 0);
 
         sysUtilCheckCallback();
 
@@ -2937,25 +2938,22 @@ int main(void)
         mouse_visible = input_mouse_connected();
         mouse_x = input_mouse_x();
         mouse_y = input_mouse_y();
-        /*
-         * Keep cursor repaint separate from active text editing. Combining
-         * the input field with a distant cursor can create a huge dirty rect.
-         * Leave the movement flag pending and repaint the latest cursor
-         * position on the next loop without keyboard activity.
-         */
-        if (!keyboard_activity &&
-            (input_mouse_take_moved() ||
-             mouse_visible != last_mouse_visible ||
-             mouse_x != last_mouse_x || mouse_y != last_mouse_y)) {
-            if (last_mouse_visible)
-                dirty = rect_union(dirty,
-                                   region_mouse_cursor(last_mouse_x,
-                                                       last_mouse_y));
-            if (mouse_visible)
-                dirty = rect_union(dirty, region_mouse_cursor(mouse_x, mouse_y));
-            last_mouse_visible = mouse_visible;
-            last_mouse_x = mouse_x;
-            last_mouse_y = mouse_y;
+        /* Keep old/new cursor rectangles separate: rect_union() between
+         * distant positions forces an expensive large repaint. */
+        {
+            int moved = input_mouse_take_moved();
+            if (!keyboard_activity &&
+                (moved || mouse_visible != last_mouse_visible ||
+                 mouse_x != last_mouse_x || mouse_y != last_mouse_y)) {
+                cursor_dirty = 1;
+                if (last_mouse_visible)
+                    cursor_old = region_mouse_cursor(last_mouse_x, last_mouse_y);
+                if (mouse_visible)
+                    cursor_new = region_mouse_cursor(mouse_x, mouse_y);
+                last_mouse_visible = mouse_visible;
+                last_mouse_x = mouse_x;
+                last_mouse_y = mouse_y;
+            }
         }
 
         if (input_keyboard_connected() != last_kb ||
@@ -2966,13 +2964,32 @@ int main(void)
         }
 
         if (dirty.w > 0 && dirty.h > 0) {
-            /* Past half the screen a single full repaint is cheaper. */
-            if ((long)dirty.w * dirty.h > (long)width * height / 2)
+            Rect areas[3];
+            int nareas = 0;
+            if ((long)dirty.w * dirty.h > (long)width * height / 2) {
                 dirty = region_full((int)width, (int)height);
-
-            paint(&app, &layout, dirty, frame, cursor_on, progress,
-                  mouse_x, mouse_y, mouse_visible, (int)width, (int)height);
+                cursor_dirty = 0;
+            }
+            areas[nareas++] = dirty;
+            if (cursor_dirty) {
+                if (cursor_old.w > 0 && cursor_old.h > 0) areas[nareas++] = cursor_old;
+                if (cursor_new.w > 0 && cursor_new.h > 0) areas[nareas++] = cursor_new;
+            }
+            paint_regions(&app, &layout, areas, nareas, frame, cursor_on,
+                          progress, mouse_x, mouse_y, mouse_visible,
+                          (int)width, (int)height);
             frame++;
+        } else if (cursor_dirty) {
+            Rect areas[2];
+            int nareas = 0;
+            if (cursor_old.w > 0 && cursor_old.h > 0) areas[nareas++] = cursor_old;
+            if (cursor_new.w > 0 && cursor_new.h > 0) areas[nareas++] = cursor_new;
+            if (nareas > 0) {
+                paint_regions(&app, &layout, areas, nareas, frame, cursor_on,
+                              progress, mouse_x, mouse_y, mouse_visible,
+                              (int)width, (int)height);
+                frame++;
+            }
         } else {
             /* Idle: no drawing, no flip and a short sleep instead of a busy
              * wait. Input is still polled about 100 times per second. */
