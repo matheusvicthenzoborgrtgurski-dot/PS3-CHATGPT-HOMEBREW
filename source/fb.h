@@ -35,6 +35,10 @@ int fb_freetype_draw_text(
     u32 color,
     const char *text
 );
+int fb_freetype_text_width(
+    int pixel_size,
+    const char *text
+);
 /* Pixels of one of the two buffers (index 0 or 1). */
 u32 *fb_buffer_ptr(int index);
 
