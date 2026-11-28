@@ -24,6 +24,17 @@ typedef struct {
 int fb_init(u16 *width, u16 *height);
 /* Verify that FreeType initializes correctly at runtime. */
 int fb_freetype_test(const char *font_path);
+/* Draw anti-aliased text using the loaded FreeType font. */
+int fb_freetype_draw_text(
+    u32 *pixels,
+    int width,
+    int height,
+    int x,
+    int y,
+    int pixel_size,
+    u32 color,
+    const char *text
+);
 /* Pixels of one of the two buffers (index 0 or 1). */
 u32 *fb_buffer_ptr(int index);
 
