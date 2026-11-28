@@ -604,10 +604,9 @@ int main(void)
     credits_start = sysGetSystemTime();
 
     ioPadInit(PAD_PORTS);
-    if (register_sysutil_callback() != 0)
-        if (register_sysutil_callback() != 0) {
+    if (register_sysutil_callback() != 0) {
     printf("PS3 CHATGPT: sysutil callback unavailable, XMB quit will not be handled\n");
-}
+    }
 
     {
         Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
