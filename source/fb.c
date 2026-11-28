@@ -69,6 +69,10 @@ int fb_freetype_test(const char *font_path)
 
 /* Draw anti-aliased text using the loaded FreeType font. */
 int fb_freetype_draw_text(
+int fb_freetype_text_width(
+    int pixel_size,
+    const char *text
+);
     u32 *pixels,
     int width,
     int height,
