@@ -260,10 +260,73 @@ static void fill_rect(Canvas *c, int x, int y, int w, int h, u32 color)
     }
 }
 
-/* Filled rectangle with circular corners. */
+/* Alpha blend one edge pixel. Used only on rounded-corner boundaries. */
+static inline void blend_pixel(Canvas *c, int x, int y, u32 color, u8 alpha)
+{
+    u32 *dst;
+    u32 old;
+    unsigned int a = alpha;
+    unsigned int inv = 255 - a;
+    unsigned int r, g, b;
+
+    if (a == 0 || x < c->clip_x0 || x >= c->clip_x1 ||
+        y < c->clip_y0 || y >= c->clip_y1)
+        return;
+
+    dst = c->pixels + (size_t)y * c->width + x;
+    old = *dst;
+    r = ((((color >> 16) & 255) * a) +
+         (((old >> 16) & 255) * inv) + 127) / 255;
+    g = ((((color >> 8) & 255) * a) +
+         (((old >> 8) & 255) * inv) + 127) / 255;
+    b = (((color & 255) * a) + ((old & 255) * inv) + 127) / 255;
+    *dst = (r << 16) | (g << 8) | b;
+}
+
+/* Cached sub-pixel coverage for rounded corners. The first draw of a radius
+ * builds its scanline profile; later repaints reuse it without sqrt calls. */
+#define ROUND_CACHE_COUNT 8
+#define ROUND_CACHE_MAX_RADIUS 255
+
+typedef struct {
+    int radius;
+    u16 inset[ROUND_CACHE_MAX_RADIUS + 1];
+    u8 edge_alpha[ROUND_CACHE_MAX_RADIUS + 1];
+} RoundCache;
+
+static RoundCache g_round_cache[ROUND_CACHE_COUNT];
+static unsigned g_round_cache_next;
+
+static RoundCache *round_cache_get(int radius)
+{
+    unsigned i;
+    RoundCache *entry;
+
+    for (i = 0; i < ROUND_CACHE_COUNT; i++) {
+        if (g_round_cache[i].radius == radius)
+            return &g_round_cache[i];
+    }
+
+    entry = &g_round_cache[g_round_cache_next++ % ROUND_CACHE_COUNT];
+    entry->radius = radius;
+    for (i = 0; i < (unsigned)radius; i++) {
+        double d = (double)radius - ((double)i + 0.5);
+        double ideal = (double)radius -
+            sqrt((double)radius * radius - d * d);
+        int base = (int)ideal;
+        double fraction = ideal - base;
+
+        entry->inset[i] = (u16)base;
+        entry->edge_alpha[i] = (u8)((1.0 - fraction) * 255.0 + 0.5);
+    }
+    return entry;
+}
+
+/* Filled rectangle with antialiased circular corners. */
 static void fill_round_rect(Canvas *c, int x, int y, int w, int h, int radius,
                             u32 color)
 {
+    RoundCache *profile = NULL;
     int row;
 
     if (w <= 0 || h <= 0)
@@ -279,19 +342,42 @@ static void fill_round_rect(Canvas *c, int x, int y, int w, int h, int radius,
         return;
     }
 
+    if (radius <= ROUND_CACHE_MAX_RADIUS)
+        profile = round_cache_get(radius);
+
     for (row = 0; row < h; row++) {
-        double d = 0.0;
+        int local = -1;
         int inset = 0;
+        int full_start, full_width;
 
         if (row < radius)
-            d = radius - row - 0.5;
+            local = row;
         else if (row >= h - radius)
-            d = row - (h - radius) + 0.5;
+            local = h - 1 - row;
 
-        if (d > 0.0)
-            inset = radius - (int)(sqrt((double)radius * radius - d * d));
+        if (local >= 0) {
+            if (profile != NULL) {
+                inset = profile->inset[local];
+            } else {
+                double d = (double)radius - ((double)local + 0.5);
+                inset = radius - (int)sqrt((double)radius * radius - d * d);
+            }
+        }
 
-        fill_rect(c, x + inset, y + row, w - 2 * inset, 1, color);
+        full_start = x + inset;
+        full_width = w - inset * 2;
+
+        if (local >= 0 && profile != NULL &&
+            profile->edge_alpha[local] < 255) {
+            u8 alpha = profile->edge_alpha[local];
+            blend_pixel(c, x + inset, y + row, color, alpha);
+            blend_pixel(c, x + w - inset - 1, y + row, color, alpha);
+            full_start++;
+            full_width -= 2;
+        }
+
+        if (full_width > 0)
+            fill_rect(c, full_start, y + row, full_width, 1, color);
     }
 }
 
