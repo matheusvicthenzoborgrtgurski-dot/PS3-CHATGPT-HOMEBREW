@@ -59,7 +59,13 @@ typedef struct {
     int width;
     int height;
 } Canvas;
+#define FONT_UNIT 10
 
+static void draw_line(Canvas *c, int x, int y, int size,
+                      u32 color, const char *s);
+
+static void draw_line_centered(Canvas *c, int y, int size,
+                               u32 color, const char *s);
 /* ------------------------------------------------------------------------- */
 /* 5x7 bitmap font: one byte per row, bits 4..0 from left to right           */
 /* ------------------------------------------------------------------------- */
