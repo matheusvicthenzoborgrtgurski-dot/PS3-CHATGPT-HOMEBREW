@@ -338,8 +338,24 @@ static void fill_round_rect(Canvas *c, int x, int y, int w, int h, int radius,
 {
     RoundCache *profile = NULL;
     int row;
+    int first_row;
+    int last_row;
 
     if (w <= 0 || h <= 0)
+        return;
+
+    /*
+     * Dirty-region repaints often redraw a small cursor/caret rectangle while
+     * the rounded panel itself is much taller. Iterate only rows touched by
+     * the active clip instead of walking the panel's full height every time.
+     */
+    first_row = c->clip_y0 - y;
+    last_row = c->clip_y1 - y;
+    if (first_row < 0)
+        first_row = 0;
+    if (last_row > h)
+        last_row = h;
+    if (first_row >= last_row)
         return;
 
     if (radius > w / 2)
@@ -355,7 +371,7 @@ static void fill_round_rect(Canvas *c, int x, int y, int w, int h, int radius,
     if (radius <= ROUND_CACHE_MAX_RADIUS)
         profile = round_cache_get(radius);
 
-    for (row = 0; row < h; row++) {
+    for (row = first_row; row < last_row; row++) {
         int local = -1;
         int inset = 0;
         int full_start, full_width;
