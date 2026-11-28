@@ -696,4 +696,135 @@ static void poll_pad(void)
     if (up_pressed && !g_prev_up) {
         g_selected_item--;
 
-        
+        if (g_selected_item < 0)
+            g_selected_item = 3;
+    }
+
+    if (down_pressed && !g_prev_down) {
+        g_selected_item++;
+
+        if (g_selected_item > 3)
+            g_selected_item = 0;
+    }
+
+    if (left_pressed && !g_prev_left)
+        g_selected_item = 0;
+
+    if (right_pressed && !g_prev_right)
+        g_selected_item = 3;
+
+    if (x_pressed && !g_prev_x)
+        g_screen = 1;
+
+    g_prev_up = up_pressed;
+    g_prev_down = down_pressed;
+    g_prev_left = left_pressed;
+    g_prev_right = right_pressed;
+    g_prev_x = x_pressed;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Entry point                                                               */
+/* ------------------------------------------------------------------------- */
+int main(void)
+{
+    u16 width = 0;
+    u16 height = 0;
+
+    unsigned frame = 0;
+    int current = 0;
+    int show_credits = 1;
+    int freetype_ok = 0;
+
+    u64 credits_start = 0;
+
+    if (fb_init(&width, &height) != 0) {
+        printf("PS3 CHATGPT: framebuffer init failed\n");
+        return 1;
+    }
+
+    printf("PS3 CHATGPT - SYSTEM ONLINE (%ux%u)\n", width, height);
+
+    freetype_ok = (fb_freetype_test(
+        "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf"
+    ) == 0);
+
+    /* Use FreeType when the font face loaded successfully. */
+    g_font_ready = freetype_ok;
+
+    credits_start = sysGetSystemTime();
+
+    ioPadInit(PAD_PORTS);
+
+    if (register_sysutil_callback() != 0) {
+        printf("PS3 CHATGPT: sysutil callback unavailable, "
+               "XMB quit will not be handled\n");
+    }
+
+    /* Draw the first frame before the first flip. */
+    {
+        Canvas canvas = {
+            fb_buffer_ptr(0),
+            (int)width,
+            (int)height
+        };
+
+        if (show_credits)
+            draw_credits(&canvas, frame++, freetype_ok);
+        else
+            render(&canvas, frame++);
+    }
+
+    fb_present(0);
+    current = 1;
+
+    /* Main application loop */
+    while (g_running) {
+        Canvas canvas = {
+            fb_buffer_ptr(current),
+            (int)width,
+            (int)height
+        };
+
+        sysUtilCheckCallback();
+        poll_pad();
+
+        if (!g_running)
+            break;
+
+        if (g_circle_back_pending) {
+            g_circle_back_pending = 0;
+
+            if (g_screen != 0) {
+                g_screen = 0;
+                g_selected_item = 0;
+            }
+        }
+
+        fb_wait();
+
+        if (show_credits &&
+            (u64)sysGetSystemTime() - credits_start >= 4000000ULL) {
+            show_credits = 0;
+        }
+
+        if (show_credits)
+            draw_credits(&canvas, frame++, freetype_ok);
+        else
+            render(&canvas, frame++);
+
+        fb_present(current);
+
+        current ^= 1;
+    }
+
+    if (g_sysutil_slot >= 0)
+        sysUtilUnregisterCallback(g_sysutil_slot);
+
+    ioPadEnd();
+    fb_shutdown();
+
+    printf("PS3 CHATGPT: exiting\n");
+
+    return 0;
+}
