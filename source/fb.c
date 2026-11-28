@@ -67,6 +67,104 @@ int fb_freetype_test(const char *font_path)
     return 0;
 }
 
+/* Draw anti-aliased text using the loaded FreeType font. */
+int fb_freetype_draw_text(
+    u32 *pixels,
+    int width,
+    int height,
+    int x,
+    int y,
+    int pixel_size,
+    u32 color,
+    const char *text
+)
+{
+    FT_GlyphSlot glyph;
+    int cursor_x;
+    int baseline;
+    int i;
+
+    if (pixels == NULL || text == NULL ||
+        g_ft_face == NULL || width <= 0 ||
+        height <= 0 || pixel_size <= 0)
+        return -1;
+
+    if (FT_Set_Pixel_Sizes(g_ft_face, 0, pixel_size) != 0)
+        return -1;
+
+    glyph = g_ft_face->glyph;
+    cursor_x = x;
+    baseline = y + (int)(g_ft_face->size->metrics.ascender >> 6);
+
+    for (i = 0; text[i] != '\0'; i++)
+    {
+        unsigned char ch = (unsigned char)text[i];
+        FT_Bitmap *bitmap;
+        int row, col;
+
+        if (FT_Load_Char(g_ft_face, ch, FT_LOAD_RENDER) != 0)
+            continue;
+
+        bitmap = &glyph->bitmap;
+
+        for (row = 0; row < (int)bitmap->rows; row++)
+        {
+            int py = baseline - glyph->bitmap_top + row;
+            const unsigned char *src;
+
+            if (py < 0 || py >= height)
+                continue;
+
+            if (bitmap->pitch >= 0)
+                src = bitmap->buffer + row * bitmap->pitch;
+            else
+                src = bitmap->buffer +
+                    ((int)bitmap->rows - 1 - row) * (-bitmap->pitch);
+
+            for (col = 0; col < (int)bitmap->width; col++)
+            {
+                int px = cursor_x + glyph->bitmap_left + col;
+                unsigned int alpha;
+                unsigned int dst;
+                unsigned int sr, sg, sb;
+                unsigned int dr, dg, db;
+
+                if (px < 0 || px >= width)
+                    continue;
+
+                alpha = src[col];
+
+                if (bitmap->num_grays > 1 && bitmap->num_grays != 256)
+                    alpha = alpha * 255 / (bitmap->num_grays - 1);
+
+                if (alpha == 0)
+                    continue;
+
+                dst = pixels[py * width + px];
+
+                sr = (color >> 16) & 255;
+                sg = (color >> 8) & 255;
+                sb = color & 255;
+
+                dr = (dst >> 16) & 255;
+                dg = (dst >> 8) & 255;
+                db = dst & 255;
+
+                dr = (sr * alpha + dr * (255 - alpha) + 127) / 255;
+                dg = (sg * alpha + dg * (255 - alpha) + 127) / 255;
+                db = (sb * alpha + db * (255 - alpha) + 127) / 255;
+
+                pixels[py * width + px] =
+                    (dr << 16) | (dg << 8) | db;
+            }
+        }
+
+        cursor_x += (int)(glyph->advance.x >> 6);
+    }
+
+    return cursor_x - x;
+}
+
 static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)
 {
     u32 pitch = (u32)width * sizeof(u32);
