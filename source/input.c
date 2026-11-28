@@ -23,11 +23,13 @@
 #include <ppu-types.h>
 #include <io/pad.h>
 #include <io/kb.h>
+#include <io/mouse.h>
 
 #include "input.h"
 
 #define PAD_PORTS      7
 #define KB_PORTS       MAX_KB_PORT_NUM
+#define MOUSE_PORTS    1
 #define CIRCLE_HOLD_US 5000000ULL   /* 5 seconds */
 
 /* Latch bits for the controller buttons that matter to the UI. */
@@ -48,11 +50,19 @@ static int g_pad_ready;
 static int g_kb_ready;
 static int g_pad_connected;
 static int g_keyboard_connected;
+static int g_mouse_ready;
+static int g_mouse_connected;
+static int g_mouse_moved;
+static int g_mouse_x;
+static int g_mouse_y;
+static int g_mouse_width = 1;
+static int g_mouse_height = 1;
 
 static unsigned g_pad_latch[PAD_PORTS];
 
 static int g_circle_active;
 static int g_circle_percent;
+static int g_circle_progress;
 static u64 g_circle_start;
 static int g_quit;
 
@@ -177,13 +187,15 @@ static void poll_pad(InputEvent *events, int *count, int max)
             g_circle_active = 1;
             g_circle_start = now;
             g_circle_percent = 0;
+            g_circle_progress = 0;
         }
 
         if (now > g_circle_start) {
             u64 held = now - g_circle_start;
-            u64 percent = held * 100ULL / CIRCLE_HOLD_US;
+            u64 progress = held * 1000ULL / CIRCLE_HOLD_US;
 
-            g_circle_percent = percent > 100 ? 100 : (int)percent;
+            g_circle_progress = progress > 1000 ? 1000 : (int)progress;
+            g_circle_percent = g_circle_progress / 10;
 
             if (held >= CIRCLE_HOLD_US)
                 g_quit = 1;
@@ -196,6 +208,7 @@ static void poll_pad(InputEvent *events, int *count, int max)
             push_event(events, count, max, EV_CANCEL);
 
         g_circle_percent = 0;
+        g_circle_progress = 0;
     }
 }
 
@@ -325,11 +338,85 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
     }
 }
 
+static int clamp_mouse(int value, int limit)
+{
+    if (value < 0)
+        return 0;
+    if (value >= limit)
+        return limit - 1;
+    return value;
+}
+
+void input_init_mouse(int width, int height)
+{
+    s32 rc;
+
+    g_mouse_width = width > 0 ? width : 1;
+    g_mouse_height = height > 0 ? height : 1;
+    g_mouse_x = g_mouse_width / 2;
+    g_mouse_y = g_mouse_height / 2;
+    g_mouse_connected = 0;
+    g_mouse_moved = 0;
+
+    rc = ioMouseInit(MOUSE_PORTS);
+    g_mouse_ready = (rc == 0);
+    printf("input: ioMouseInit -> %s (rc=0x%08x)\n",
+           g_mouse_ready ? "ok" : "unavailable", (unsigned)rc);
+    fflush(stdout);
+
+    if (g_mouse_ready)
+        (void)ioMouseClearBuf(0);
+}
+
+static void poll_mouse(void)
+{
+    mouseInfo info;
+    mouseData data;
+    int was_connected = g_mouse_connected;
+
+    if (!g_mouse_ready) {
+        g_mouse_connected = 0;
+        return;
+    }
+
+    memset(&info, 0, sizeof(info));
+    if (ioMouseGetInfo(&info) != 0 || info.connected == 0 ||
+        info.status[0] == 0) {
+        g_mouse_connected = 0;
+        return;
+    }
+
+    g_mouse_connected = 1;
+    if (!was_connected) {
+        g_mouse_x = g_mouse_width / 2;
+        g_mouse_y = g_mouse_height / 2;
+        g_mouse_moved = 1;
+    }
+
+    memset(&data, 0, sizeof(data));
+    if (ioMouseGetData(0, &data) != 0 || !data.update)
+        return;
+
+    if (data.x_axis != 0 || data.y_axis != 0) {
+        int next_x = clamp_mouse(g_mouse_x + (int)data.x_axis * 2,
+                                 g_mouse_width);
+        int next_y = clamp_mouse(g_mouse_y + (int)data.y_axis * 2,
+                                 g_mouse_height);
+
+        if (next_x != g_mouse_x || next_y != g_mouse_y) {
+            g_mouse_x = next_x;
+            g_mouse_y = next_y;
+            g_mouse_moved = 1;
+        }
+    }
+}
+
 void input_init(void)
 {
     memset(g_pad_latch, 0, sizeof(g_pad_latch));
     g_circle_active = 0;
     g_circle_percent = 0;
+    g_circle_progress = 0;
     g_circle_start = 0;
     g_quit = 0;
     g_events_dropped = 0;
@@ -386,6 +473,11 @@ void input_shutdown(void)
         g_kb_ready = 0;
     }
 
+    if (g_mouse_ready) {
+        (void)ioMouseEnd();
+        g_mouse_ready = 0;
+    }
+
     if (g_pad_ready) {
         (void)ioPadEnd();
         g_pad_ready = 0;
@@ -409,6 +501,7 @@ int input_poll(InputEvent *events, int max)
 
     poll_pad(events, &count, max);
     poll_keyboard(events, &count, max);
+    poll_mouse();
 
     return count;
 }
@@ -416,6 +509,11 @@ int input_poll(InputEvent *events, int max)
 int input_circle_percent(void)
 {
     return g_circle_percent;
+}
+
+int input_circle_progress(void)
+{
+    return g_circle_progress;
 }
 
 int input_quit_requested(void)
@@ -436,4 +534,26 @@ int input_keyboard_connected(void)
 int input_pad_connected(void)
 {
     return g_pad_connected;
+}
+
+int input_mouse_connected(void)
+{
+    return g_mouse_connected;
+}
+
+int input_mouse_take_moved(void)
+{
+    int moved = g_mouse_moved;
+    g_mouse_moved = 0;
+    return moved;
+}
+
+int input_mouse_x(void)
+{
+    return g_mouse_x;
+}
+
+int input_mouse_y(void)
+{
+    return g_mouse_y;
 }
