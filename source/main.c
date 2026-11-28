@@ -482,7 +482,9 @@ int main(void)
     }
 
     printf("PS3 CHATGPT - SYSTEM ONLINE (%ux%u)\n", width, height);
-    int freetype_ok = (fb_freetype_test() == 0);
+    int freetype_ok = (fb_freetype_test(
+    "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf"
+) == 0);
     credits_start = sysGetSystemTime();
 
     ioPadInit(PAD_PORTS);
