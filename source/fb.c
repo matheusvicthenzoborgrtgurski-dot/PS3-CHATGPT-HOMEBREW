@@ -169,6 +169,33 @@ int fb_freetype_text_width(
     return cursor_x - x;
 }
 
+/* Measure text width without drawing it. */
+int fb_freetype_text_width(int pixel_size, const char *text)
+{
+    int width = 0;
+    int i;
+
+    if (g_ft_face == NULL || text == NULL || pixel_size <= 0)
+        return -1;
+
+    if (FT_Set_Pixel_Sizes(g_ft_face, 0, pixel_size) != 0)
+        return -1;
+
+    for (i = 0; text[i] != '\0'; i++)
+    {
+        if (FT_Load_Char(
+                g_ft_face,
+                (unsigned char)text[i],
+                FT_LOAD_DEFAULT
+            ) != 0)
+            continue;
+
+        width += (int)(g_ft_face->glyph->advance.x >> 6);
+    }
+
+    return width;
+}
+
 static int make_buffer(fbBuffer *b, u16 width, u16 height, s32 id)
 {
     u32 pitch = (u32)width * sizeof(u32);
