@@ -1,0 +1,64 @@
+/*
+ * PS3 CHATGPT - input
+ *
+ * Controller and USB keyboard polling.
+ *
+ * Both devices are read without blocking: every poll drains whatever the
+ * system has queued since the previous call and returns translated events.
+ * The Circle button is the only exit path, and it must be held continuously
+ * for CIRCLE_HOLD_US before the application shuts down.
+ */
+#ifndef PS3_CHATGPT_INPUT_H
+#define PS3_CHATGPT_INPUT_H
+
+#include <ppu-types.h>
+
+typedef enum {
+    EV_NONE = 0,
+    EV_TEXT,         /* 'codepoint' holds a Unicode code point to insert */
+    EV_BACKSPACE,
+    EV_SUBMIT,       /* Enter: send the message                     */
+    EV_NEWLINE,      /* Shift+Enter: insert a line break            */
+    EV_UP,
+    EV_DOWN,
+    EV_LEFT,
+    EV_RIGHT,
+    EV_CONFIRM,      /* Cross                                       */
+    EV_CANCEL,       /* Circle released before the hold completed   */
+    EV_SQUARE,
+    EV_TRIANGLE,
+    EV_SCROLL_UP,
+    EV_SCROLL_DOWN,
+    EV_PAGE_UP,
+    EV_PAGE_DOWN
+} InputEventType;
+
+typedef struct {
+    InputEventType type;
+    u32 codepoint;
+} InputEvent;
+
+/* Initialise the pad and keyboard libraries. Never fails hard: a missing
+ * device simply reports as disconnected and the other one keeps working. */
+void input_init(void);
+
+/* Release both libraries. */
+void input_shutdown(void);
+
+/* Drain pending input into 'events' (at most 'max' entries) and return how
+ * many were produced. */
+int input_poll(InputEvent *events, int max);
+
+/* Hold progress for the Circle button, 0..100. */
+int input_circle_percent(void);
+
+/* Non-zero once Circle has been held for the full hold time. */
+int input_quit_requested(void);
+
+/* Request a clean shutdown, e.g. from the XMB quit callback. */
+void input_request_quit(void);
+
+int input_keyboard_connected(void);
+int input_pad_connected(void);
+
+#endif /* PS3_CHATGPT_INPUT_H */

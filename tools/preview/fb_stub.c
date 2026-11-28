@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include <ppu-types.h>
 #include "fb.h"
@@ -17,6 +18,17 @@
 
 static u32 *g_buf[2];
 static int g_presents;
+static struct timespec g_started;
+
+static double elapsed_seconds(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+
+    return (double)(now.tv_sec - g_started.tv_sec) +
+           (double)(now.tv_nsec - g_started.tv_nsec) / 1e9;
+}
 
 int fb_init(u16 *width, u16 *height)
 {
@@ -39,6 +51,9 @@ u32 *fb_buffer_ptr(int index)
     return g_buf[index & 1];
 }
 
+#ifdef PREVIEW_FREETYPE
+/* fb_freetype_host.c provides the real implementation for Inter screenshots. */
+#else
 /* No FreeType in the host preview: report failure so main.c exercises its
  * bitmap fallback instead of calling into the PS3 renderer. */
 int fb_freetype_test(const char *font_path)
@@ -60,6 +75,7 @@ int fb_freetype_text_width(int pixel_size, const char *text)
     (void)pixel_size; (void)text;
     return -1;
 }
+#endif /* PREVIEW_FREETYPE */
 
 void fb_wait(void) {}
 
@@ -70,6 +86,31 @@ void fb_present(int index)
     int y, x;
 
     g_presents++;
+
+    /* PREVIEW_SECONDS=N runs for N seconds and reports how many frames the
+     * application actually presented, which shows the idle redraw rate. */
+    {
+        const char *seconds = getenv("PREVIEW_SECONDS");
+
+        if (seconds != NULL) {
+            double limit = atof(seconds);
+
+            if (g_presents == 1) {
+                clock_gettime(CLOCK_MONOTONIC, &g_started);
+                return;
+            }
+
+            if (elapsed_seconds() >= limit) {
+                printf("presents=%d in %.2fs (%.1f per second)\n",
+                       g_presents, elapsed_seconds(),
+                       g_presents / elapsed_seconds());
+                exit(0);
+            }
+
+            return;
+        }
+    }
+
     if (g_presents < 2)
         return;
 

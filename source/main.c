@@ -1,49 +1,117 @@
 /*
- * PS3 CHATGPT - Fase 0
+ * PS3 CHATGPT - Fase 1
  *
- * Boot test: shows
+ * Native PSL1GHT application for a PS3 Super Slim (HFW 4.93 + HEN).
  *
- *     PS3 CHATGPT - SYSTEM ONLINE
+ * Screens: credits, main menu, chat and settings, all drawn directly into the
+ * RSX XRGB framebuffer. Text uses the bundled Inter face through FreeType
+ * (antialiased), with the built-in 5x7 bitmap font as a fallback when the font
+ * file cannot be loaded.
  *
- * on a PS3 Super Slim running HFW 4.93 with HEN enabled.
+ * Everything is offline: no network, no AI service, no credentials. The
+ * message box, history and suggestions are local; the AI bridge is a later
+ * phase.
  *
- * This phase is intentionally offline: no network, no AI API, no credentials.
- * Text is drawn into the RSX framebuffer with the bundled Inter face through
- * FreeType (antialiased); the built-in 5x7 bitmap font remains as a fallback
- * for when the font file cannot be loaded.
+ * Exit: hold Circle for 5 seconds. START is intentionally ignored.
  */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <math.h>
+
 #include <lv2/systime.h>
 
 #include <ppu-types.h>
-#include <io/pad.h>
 #include <sysutil/sysutil.h>
 
 #include "fb.h"
+#include "input.h"
 
 /* ------------------------------------------------------------------------- */
 /* Palette (XRGB)                                                            */
 /* ------------------------------------------------------------------------- */
-#define COL_BG_A      0x00100820u
-#define COL_BG_B      0x00060312u
-#define COL_WHITE     0x00F4EFFFu
-#define COL_CYAN      0x00B56CFFu
-#define COL_DIM       0x007D6699u
-#define COL_GLOW      0x003A145Au
-#define COL_GREEN     0x007BFFB0u
-#define COL_AMBER     0x00D69AFFu
-#define COL_PANEL     0x00241638u
-/* Number of controller ports initialised with ioPadInit(); padInfo/
- * padData arrays are MAX_PADS (127) entries wide. */
-#define PAD_PORTS     7
+#define COL_BG_TOP     0x000B0618u
+#define COL_BG_BOTTOM  0x00030108u
+#define COL_WHITE      0x00F5F1FFu
+#define COL_TEXT       0x00E4DCF5u
+#define COL_DIM        0x008B7AABu
+#define COL_PURPLE     0x00A855F7u
+#define COL_PURPLE_HI  0x00C77DFFu
+#define COL_PURPLE_DK  0x004B1F82u
+#define COL_PURPLE_BG  0x00231340u
+#define COL_PANEL      0x00160D28u
+#define COL_PANEL_2    0x000F081Cu
+#define COL_BORDER     0x004A2A78u
+#define COL_CYAN       0x00B56CFFu
+#define COL_GREEN      0x007BFFB0u
+#define COL_AMBER      0x00D69AFFu
+#define COL_GLOW       0x003A145Au
+
+#define MAX_MESSAGES      64
+#define MAX_INPUT_CHARS   512
+#define MAX_INPUT_BYTES   (MAX_INPUT_CHARS * 4)
+#define MAX_BUBBLE_LINES  24
+
+/* FreeType pixel size used for one 5x7 bitmap scale step. The bitmap capitals
+ * are 7 px tall and Inter's cap height is about 0.73 em, so ~10 px keeps the
+ * bitmap fallback at the size the layout was designed for. */
+#define FONT_UNIT 10
+
+#define CODEPOINT_EM_DASH 0x2014
 
 typedef struct {
     u32 *pixels;
     int width;
     int height;
 } Canvas;
+
+typedef struct {
+    int start;
+    int len;
+} Span;
+
+typedef struct {
+    char text[MAX_INPUT_BYTES + 1];
+    unsigned char role;      /* 0 = user, 1 = assistant/system */
+    unsigned char used;
+    int measured_gen;        /* layout generation the spans were built for */
+    int span_count;
+    int bubble_w;
+    Span spans[MAX_BUBBLE_LINES];
+} Message;
+
+typedef enum {
+    SCREEN_CREDITS = 0,
+    SCREEN_MENU,
+    SCREEN_CHAT,
+    SCREEN_SETTINGS
+} Screen;
+
+typedef struct {
+    int w, h;
+    int margin;
+    int header_h;
+    int footer_h;
+    int side_x, side_y, side_w;
+    int item_h, item_gap;
+    int panel_x, panel_y, panel_w;
+    int input_y, input_h;
+    int text_big, text_title, text_body, text_small, text_tiny;
+} Layout;
+
+typedef struct {
+    Screen screen;
+    int menu_index;
+    int show_suggestions;
+    int suggestion_index;
+    Message messages[MAX_MESSAGES];
+    int message_count;
+    char input[MAX_INPUT_BYTES + 1];
+    int input_len;
+    int input_chars;
+    int scroll;
+} AppState;
 
 /* ------------------------------------------------------------------------- */
 /* 5x7 bitmap font: one byte per row, bits 4..0 from left to right           */
@@ -113,6 +181,9 @@ static void fill_rect(Canvas *c, int x, int y, int w, int h, u32 color)
 {
     int ix, iy;
 
+    if (w <= 0 || h <= 0)
+        return;
+
     for (iy = y; iy < y + h; iy++) {
         if ((unsigned)iy >= (unsigned)c->height)
             continue;
@@ -121,6 +192,119 @@ static void fill_rect(Canvas *c, int x, int y, int w, int h, u32 color)
                 continue;
             c->pixels[iy * c->width + ix] = color;
         }
+    }
+}
+
+/* Filled rectangle with circular corners. */
+static void fill_round_rect(Canvas *c, int x, int y, int w, int h, int radius,
+                            u32 color)
+{
+    int row;
+
+    if (w <= 0 || h <= 0)
+        return;
+
+    if (radius > w / 2)
+        radius = w / 2;
+    if (radius > h / 2)
+        radius = h / 2;
+
+    if (radius <= 1) {
+        fill_rect(c, x, y, w, h, color);
+        return;
+    }
+
+    for (row = 0; row < h; row++) {
+        double d = 0.0;
+        int inset = 0;
+
+        if (row < radius)
+            d = radius - row - 0.5;
+        else if (row >= h - radius)
+            d = row - (h - radius) + 0.5;
+
+        if (d > 0.0)
+            inset = radius - (int)(sqrt((double)radius * radius - d * d));
+
+        fill_rect(c, x + inset, y + row, w - 2 * inset, 1, color);
+    }
+}
+
+/* One-pixel border around a filled panel. */
+static void draw_panel(Canvas *c, int x, int y, int w, int h, int radius,
+                       u32 fill, u32 border)
+{
+    if (w <= 0 || h <= 0)
+        return;
+
+    fill_round_rect(c, x, y, w, h, radius, border);
+    fill_round_rect(c, x + 1, y + 1, w - 2, h - 2,
+                    radius > 1 ? radius - 1 : 0, fill);
+}
+
+static void draw_segment(Canvas *c, int x0, int y0, int x1, int y1,
+                         int thickness, u32 color)
+{
+    int dx = x1 - x0;
+    int dy = y1 - y0;
+    int steps = (abs(dx) > abs(dy)) ? abs(dx) : abs(dy);
+    int i;
+
+    if (thickness < 1)
+        thickness = 1;
+
+    if (steps == 0) {
+        fill_rect(c, x0, y0, thickness, thickness, color);
+        return;
+    }
+
+    for (i = 0; i <= steps; i++) {
+        int x = x0 + dx * i / steps;
+        int y = y0 + dy * i / steps;
+
+        fill_rect(c, x, y, thickness, thickness, color);
+    }
+}
+
+static void draw_ring(Canvas *c, int cx, int cy, int radius, int thickness,
+                      u32 color)
+{
+    int deg;
+
+    if (radius <= 0)
+        return;
+
+    for (deg = 0; deg < 360; deg += 1) {
+        double a = (double)deg * 3.14159265358979323846 / 180.0;
+        int x = cx + (int)(cos(a) * radius);
+        int y = cy + (int)(sin(a) * radius);
+
+        fill_rect(c, x - thickness / 2, y - thickness / 2, thickness,
+                  thickness, color);
+    }
+}
+
+/* Arc from 0 to 'percent' of a full turn, starting at 12 o'clock. */
+static void draw_progress_ring(Canvas *c, int cx, int cy, int radius,
+                               int thickness, int percent, u32 color)
+{
+    int total;
+    int deg;
+
+    if (percent <= 0 || radius <= 0)
+        return;
+
+    if (percent > 100)
+        percent = 100;
+
+    total = percent * 360 / 100;
+    for (deg = 0; deg <= total; deg += 1) {
+        double a = ((double)deg - 90.0) * 3.14159265358979323846 / 180.0;
+        int x = cx + (int)(cos(a) * radius);
+        int y = cy + (int)(sin(a) * radius);
+
+        fill_rect(c, x - thickness / 2, y - thickness / 2, thickness,
+                  thickness, color);
     }
 }
 
@@ -133,7 +317,8 @@ static void draw_glyph(Canvas *c, int x, int y, int scale, u32 color, int glyph)
         unsigned char bits = FONT_GLYPHS[glyph][row];
         for (col = 0; col < GLYPH_W; col++) {
             if (bits & (0x10 >> col))
-                fill_rect(c, x + col * scale, y + row * scale, scale, scale, color);
+                fill_rect(c, x + col * scale, y + row * scale, scale, scale,
+                          color);
         }
     }
 }
@@ -156,8 +341,6 @@ static int glyph_for_char(int cp)
     return (int)(p - FONT_INDEX);
 }
 
-#define CODEPOINT_EM_DASH 0x2014
-
 /* Decode one UTF-8 sequence and advance the cursor past it. Unknown or
  * malformed sequences return -1. */
 static int decode_char(const char **sp)
@@ -170,8 +353,13 @@ static int decode_char(const char **sp)
         return s[0];
     }
     if ((s[0] & 0xE0) == 0xC0) {
-        *sp += (s[1] != 0) ? 2 : 1;
-        return -1;
+        if (s[1] == 0) {
+            *sp += 1;
+            return -1;
+        }
+        cp = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+        *sp += 2;
+        return cp;
     }
     if ((s[0] & 0xF0) == 0xE0) {
         if (s[1] == 0 || s[2] == 0) {
@@ -180,6 +368,16 @@ static int decode_char(const char **sp)
         }
         cp = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
         *sp += 3;
+        return cp;
+    }
+    if ((s[0] & 0xF8) == 0xF0) {
+        if (s[1] == 0 || s[2] == 0 || s[3] == 0) {
+            *sp += 1;
+            return -1;
+        }
+        cp = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
+             ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+        *sp += 4;
         return cp;
     }
     *sp += 1;
@@ -195,11 +393,11 @@ static int glyph_units(int cp)
 /*
  * Draw text and return the advance in pixels.
  *
- * The em dash of "PS3 CHATGPT - SYSTEM ONLINE" is drawn as a wider bar so it
- * reads as a dash rather than a hyphen; everything else goes through the
- * 5x7 bitmap font.
+ * The em dash is drawn as a wider bar so it reads as a dash rather than a
+ * hyphen; everything else goes through the 5x7 bitmap font.
  */
-static int draw_text(Canvas *c, int x, int y, int scale, u32 color, const char *s)
+static int draw_text(Canvas *c, int x, int y, int scale, u32 color,
+                     const char *s)
 {
     int cx = x;
 
@@ -207,7 +405,8 @@ static int draw_text(Canvas *c, int x, int y, int scale, u32 color, const char *
         int cp = decode_char(&s);
 
         if (cp == CODEPOINT_EM_DASH)
-            fill_rect(c, cx, y + 3 * scale, (GLYPH_ADV + 3) * scale, scale, color);
+            fill_rect(c, cx, y + 3 * scale, (GLYPH_ADV + 3) * scale, scale,
+                      color);
         else if (cp > 0)
             draw_glyph(c, cx, y, scale, color, glyph_for_char(cp));
 
@@ -233,11 +432,6 @@ static int text_width(const char *s, int scale)
 /* ------------------------------------------------------------------------- */
 /* UI text                                                                   */
 /* ------------------------------------------------------------------------- */
-/* FreeType pixel size used for one 5x7 bitmap scale step. The bitmap capitals
- * are 7 px tall and Inter's cap height is about 0.73 em, so ~10 px keeps the
- * text at the size the layout was designed for. */
-#define FONT_UNIT 10
-
 static int g_font_ready;
 
 static int bitmap_scale_for(int size)
@@ -263,7 +457,8 @@ static int line_width(int size, const char *s)
 
 /* Draw one line of text. Inter is used when it was loaded, so the glyphs are
  * antialiased; otherwise the bundled 5x7 bitmap font is used. */
-static void draw_line(Canvas *c, int x, int y, int size, u32 color, const char *s)
+static void draw_line(Canvas *c, int x, int y, int size, u32 color,
+                      const char *s)
 {
     if (g_font_ready) {
         if (fb_freetype_draw_text(c->pixels, c->width, c->height, x, y, size,
@@ -282,37 +477,1121 @@ static void draw_line_centered(Canvas *c, int y, int size, u32 color,
     draw_line(c, (c->width - w) / 2, y, size, color, s);
 }
 
-static const char MAIN_LINE[] = "PS3 CHATGPT \xE2\x80\x94 SYSTEM ONLINE";
-
-/* Largest pixel size at which the main line still fits the screen width. The
- * glyph metrics are measured once: the video mode never changes after init. */
-static int main_line_size(int width)
+static void draw_line_right(Canvas *c, int right, int y, int size, u32 color,
+                            const char *s)
 {
-    static int cached_width;
-    static int cached_size;
-    int limit = width * 88 / 100;
-    int size, best;
-
-    if (cached_size > 0 && cached_width == width)
-        return cached_size;
-
-    best = FONT_UNIT;
-    for (size = FONT_UNIT; size <= 200; size += 2) {
-        int w = line_width(size, MAIN_LINE);
-
-        if (w <= 0 || w > limit)
-            break;
-        best = size;
-    }
-
-    cached_width = width;
-    cached_size = best;
-    return best;
+    draw_line(c, right - line_width(size, s), y, size, color, s);
 }
 
-static void fill_background(Canvas *c);
-static void draw_frame(Canvas *c);
-static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
+static void draw_line_in(Canvas *c, int x, int y, int w, int h, int size,
+                         u32 color, const char *s, int align)
+{
+    int tw = line_width(size, s);
+    int tx = x;
+
+    if (align == 1)
+        tx = x + (w - tw) / 2;
+    else if (align == 2)
+        tx = x + w - tw;
+
+    draw_line(c, tx, y + (h - size) / 2, size, color, s);
+}
+
+static int utf8_char_len(const char *s)
+{
+    unsigned char b = (unsigned char)s[0];
+
+    if (b < 0x80)
+        return 1;
+    if ((b & 0xE0) == 0xC0)
+        return 2;
+    if ((b & 0xF0) == 0xE0)
+        return 3;
+    if ((b & 0xF8) == 0xF0)
+        return 4;
+    return 1;
+}
+
+static int utf8_encode(u32 cp, char *out)
+{
+    if (cp < 0x80) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800) {
+        out[0] = (char)(0xC0 | (cp >> 6));
+        out[1] = (char)(0x80 | (cp & 0x3F));
+        return 2;
+    }
+    if (cp < 0x10000) {
+        out[0] = (char)(0xE0 | (cp >> 12));
+        out[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
+        out[2] = (char)(0x80 | (cp & 0x3F));
+        return 3;
+    }
+    out[0] = (char)(0xF0 | (cp >> 18));
+    out[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
+    out[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
+    out[3] = (char)(0x80 | (cp & 0x3F));
+    return 4;
+}
+
+static int utf8_count(const char *s)
+{
+    int count = 0;
+
+    while (*s != '\0') {
+        if (decode_char(&s) >= 0)
+            count++;
+    }
+
+    return count;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Background                                                                */
+/* ------------------------------------------------------------------------- */
+/* The gradient colour is computed once per row, not per pixel, and the row is
+ * then stored in a tight loop. Combined with drawing only when something
+ * changed, no full-screen pass runs while the UI is idle. */
+static void fill_background(Canvas *c)
+{
+    int y, x;
+
+    for (y = 0; y < c->height; y++) {
+        int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
+        int r = 4 + (t * 9) / 255;
+        int g = 2 + (t * 5) / 255;
+        int b = 10 + (t * 22) / 255;
+        u32 color = ((u32)r << 16) | ((u32)g << 8) | (u32)b;
+        u32 *row = c->pixels + (size_t)y * c->width;
+
+        for (x = 0; x < c->width; x++)
+            row[x] = color;
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Layout                                                                    */
+/* ------------------------------------------------------------------------- */
+static int clamp_int(int v, int lo, int hi)
+{
+    if (v < lo)
+        return lo;
+    if (v > hi)
+        return hi;
+    return v;
+}
+
+static void compute_layout(Layout *l, int w, int h)
+{
+    memset(l, 0, sizeof(*l));
+    l->w = w;
+    l->h = h;
+
+    l->margin = h * 24 / 720;
+    if (l->margin < 8)
+        l->margin = 8;
+
+    l->header_h = h * 84 / 720;
+    l->footer_h = h * 52 / 720;
+
+    l->side_x = l->margin;
+    l->side_y = l->header_h + h * 8 / 720;
+    l->side_w = w * 292 / 1280;
+    if (l->side_w < 180)
+        l->side_w = 180;
+
+    l->item_h = h * 62 / 720;
+    if (l->item_h < 30)
+        l->item_h = 30;
+    l->item_gap = h * 12 / 720;
+    if (l->item_gap < 5)
+        l->item_gap = 5;
+
+    l->panel_x = l->side_x + l->side_w + w * 16 / 1280;
+    l->panel_y = l->side_y;
+    l->panel_w = w - l->panel_x - l->margin;
+
+    l->input_h = h * 88 / 720;
+    if (l->input_h < 48)
+        l->input_h = 48;
+    l->input_y = h - l->footer_h - l->margin - l->input_h;
+
+    l->text_big = h * 44 / 720;
+    l->text_title = h * 30 / 720;
+    l->text_body = h * 19 / 720;
+    l->text_small = h * 15 / 720;
+    l->text_tiny = h * 12 / 720;
+
+    if (l->text_big < 20)
+        l->text_big = 20;
+    if (l->text_title < 16)
+        l->text_title = 16;
+    if (l->text_body < 12)
+        l->text_body = 12;
+    if (l->text_small < 10)
+        l->text_small = 10;
+    if (l->text_tiny < 9)
+        l->text_tiny = 9;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Text wrapping                                                             */
+/* ------------------------------------------------------------------------- */
+/* Greedy word wrap. Line breaks are recorded as spans so the same layout can
+ * be measured once and painted many times. */
+static int wrap_text(const char *text, int size, int max_w, Span *spans,
+                     int max_spans)
+{
+    static char tmp[MAX_INPUT_BYTES + 1];
+    int n = 0;
+    const char *p = text;
+
+    while (*p != '\0' && n < max_spans) {
+        const char *line_start = p;
+        const char *best_break = NULL;
+        const char *scan = p;
+        int best_len = 0;
+
+        while (*scan != '\0' && *scan != '\n') {
+            const char *word_end = scan;
+            int cand;
+
+            while (*word_end != '\0' && *word_end != '\n' && *word_end != ' ')
+                word_end++;
+
+            cand = (int)(word_end - line_start);
+            if (cand > MAX_INPUT_BYTES)
+                cand = MAX_INPUT_BYTES;
+
+            memcpy(tmp, line_start, (size_t)cand);
+            tmp[cand] = '\0';
+
+            if (line_width(size, tmp) > max_w && best_break != NULL)
+                break;
+
+            best_break = word_end;
+            best_len = cand;
+            scan = word_end;
+
+            while (*scan == ' ')
+                scan++;
+
+            if (scan == word_end)
+                break;
+        }
+
+        if (best_break == NULL || best_len == 0) {
+            /* A single token wider than the box: break it by character. */
+            const char *q = line_start;
+            int fit = 0;
+
+            while (*q != '\0' && *q != '\n' && *q != ' ') {
+                const char *next = q + utf8_char_len(q);
+                int cand = (int)(next - line_start);
+
+                if (cand > MAX_INPUT_BYTES)
+                    cand = MAX_INPUT_BYTES;
+
+                memcpy(tmp, line_start, (size_t)cand);
+                tmp[cand] = '\0';
+
+                if (line_width(size, tmp) > max_w && fit > 0)
+                    break;
+
+                fit = cand;
+                q = next;
+            }
+
+            if (fit == 0)
+                fit = utf8_char_len(line_start) > 0 ? utf8_char_len(line_start) : 1;
+
+            best_break = line_start + fit;
+            best_len = fit;
+        }
+
+        spans[n].start = (int)(line_start - text);
+        spans[n].len = best_len;
+        n++;
+
+        p = best_break;
+        while (*p == ' ')
+            p++;
+        if (*p == '\n')
+            p++;
+    }
+
+    if (n == 0) {
+        spans[0].start = 0;
+        spans[0].len = 0;
+        n = 1;
+    }
+
+    return n;
+}
+
+static void draw_span(Canvas *c, int x, int y, int size, u32 color,
+                      const char *text, Span span)
+{
+    static char tmp[MAX_INPUT_BYTES + 1];
+    int len = span.len;
+
+    if (len > MAX_INPUT_BYTES)
+        len = MAX_INPUT_BYTES;
+
+    memcpy(tmp, text + span.start, (size_t)len);
+    tmp[len] = '\0';
+
+    draw_line(c, x, y, size, color, tmp);
+}
+
+/* Draw a short block of text wrapped to 'max_w' pixels. */
+static int draw_wrapped_text(Canvas *c, int x, int y, int size, u32 color,
+                             int max_w, const char *text, int max_lines)
+{
+    Span spans[8];
+    int lines = wrap_text(text, size, max_w, spans,
+                          max_lines < 8 ? max_lines : 8);
+    int line_h = size + size / 3;
+    int i;
+
+    for (i = 0; i < lines; i++)
+        draw_span(c, x, y + i * line_h, size, color, text, spans[i]);
+
+    return lines * line_h;
+}
+
+/* First byte offset whose suffix still fits 'avail' pixels. Used to keep the
+ * caret visible while typing a line longer than the box. */
+static int fit_start(const char *s, int size, int avail)
+{
+    static char tmp[MAX_INPUT_BYTES + 1];
+    int start = 0;
+    int len = (int)strlen(s);
+
+    while (start < len) {
+        int l = len - start;
+
+        if (l > MAX_INPUT_BYTES)
+            l = MAX_INPUT_BYTES;
+
+        memcpy(tmp, s + start, (size_t)l);
+        tmp[l] = '\0';
+
+        if (line_width(size, tmp) <= avail)
+            break;
+
+        start += utf8_char_len(s + start);
+    }
+
+    return start;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Application state                                                         */
+/* ------------------------------------------------------------------------- */
+static int g_layout_gen = 1;
+static int g_freetype_ok;
+
+static const char *const MENU_LABELS_ACCENTED[4] = {
+    "Novo Chat",
+    "Hist\u00f3rico",
+    "Sugest\u00f5es",
+    "Configura\u00e7\u00f5es"
+};
+
+static const char *const SUGGESTIONS[4] = {
+    "O que voc\u00ea pode fazer?",
+    "Explique como o PS3 CHATGPT funciona",
+    "Me d\u00ea ideias de jogos para jogar hoje",
+    "Escreva um resumo sobre o PlayStation 3"
+};
+
+static void message_add(AppState *app, int role, const char *text)
+{
+    Message *m;
+    size_t len;
+
+    if (app->message_count >= MAX_MESSAGES) {
+        memmove(&app->messages[0], &app->messages[1],
+                sizeof(Message) * (MAX_MESSAGES - 1));
+        app->message_count = MAX_MESSAGES - 1;
+    }
+
+    m = &app->messages[app->message_count];
+    memset(m, 0, sizeof(*m));
+
+    len = strlen(text);
+    if (len > MAX_INPUT_BYTES)
+        len = MAX_INPUT_BYTES;
+
+    memcpy(m->text, text, len);
+    m->text[len] = '\0';
+    m->role = (unsigned char)(role != 0);
+    m->used = 1;
+    m->measured_gen = 0;
+
+    app->message_count++;
+}
+
+static void input_clear(AppState *app)
+{
+    app->input[0] = '\0';
+    app->input_len = 0;
+    app->input_chars = 0;
+}
+
+static void input_append(AppState *app, u32 codepoint)
+{
+    char bytes[4];
+    int n;
+
+    if (app->input_chars >= MAX_INPUT_CHARS)
+        return;
+
+    if (codepoint < 0x20 && codepoint != '\n')
+        return;
+
+    n = utf8_encode(codepoint, bytes);
+    if (n <= 0 || app->input_len + n > MAX_INPUT_BYTES)
+        return;
+
+    memcpy(app->input + app->input_len, bytes, (size_t)n);
+    app->input_len += n;
+    app->input[app->input_len] = '\0';
+    app->input_chars++;
+}
+
+static void input_backspace(AppState *app)
+{
+    int i;
+
+    if (app->input_len <= 0)
+        return;
+
+    i = app->input_len - 1;
+    while (i > 0 && ((unsigned char)app->input[i] & 0xC0) == 0x80)
+        i--;
+
+    app->input_len = i;
+    app->input[i] = '\0';
+    app->input_chars = utf8_count(app->input);
+}
+
+static void chat_send(AppState *app)
+{
+    if (app->input_len <= 0)
+        return;
+
+    message_add(app, 0, app->input);
+    input_clear(app);
+    app->scroll = 0;
+}
+
+static void app_init(AppState *app)
+{
+    memset(app, 0, sizeof(*app));
+    app->screen = SCREEN_CREDITS;
+    app->menu_index = 0;
+
+    message_add(app, 1,
+                "Ol\u00e1! Este \u00e9 o PS3 CHATGPT em modo local. "
+                "Digite sua mensagem: o hist\u00f3rico fica no console e a "
+                "resposta da IA ser\u00e1 integrada em uma etapa posterior.");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Screen chrome                                                             */
+/* ------------------------------------------------------------------------- */
+static void draw_corner_ticks(Canvas *c, const Layout *l, u32 color)
+{
+    int m = l->margin;
+    int len = c->width / 22;
+    int thick = c->height > 700 ? 2 : 1;
+
+    fill_rect(c, m, m, len, thick, color);
+    fill_rect(c, m, m, thick, len, color);
+    fill_rect(c, c->width - m - len, m, len, thick, color);
+    fill_rect(c, c->width - m - thick, m, thick, len, color);
+    fill_rect(c, m, c->height - m - thick, len, thick, color);
+    fill_rect(c, m, c->height - m - len, thick, len, color);
+    fill_rect(c, c->width - m - len, c->height - m - thick, len, thick, color);
+    fill_rect(c, c->width - m - thick, c->height - m - len, thick, len, color);
+}
+
+/* Header: wordmark, subtitle and the Circle hold indicator. */
+static void draw_header(Canvas *c, const Layout *l, const char *subtitle,
+                        int circle_percent)
+{
+    int m = l->margin;
+    int box_w = c->width * 300 / 1280;
+    int box_h = l->header_h - m;
+    int box_x = c->width - m - box_w;
+    int box_y = m;
+    int ring_r, ring_cx, ring_cy;
+    char pct[16];
+
+    draw_line(c, m, m + l->text_tiny / 2, l->text_title, COL_WHITE,
+              "PS3 CHATGPT");
+    draw_line(c, m, m + l->text_title + l->text_tiny / 2, l->text_small,
+              COL_DIM, subtitle);
+
+    fill_rect(c, m, l->header_h - 1, c->width - 2 * m, 1, COL_BORDER);
+
+    if (box_h < box_w / 4)
+        box_h = box_w / 4;
+
+    draw_panel(c, box_x, box_y, box_w, box_h, box_h / 2, COL_PANEL,
+               COL_BORDER);
+
+    ring_r = box_h / 2 - box_h / 10;
+    if (ring_r < 6)
+        ring_r = 6;
+    ring_cx = box_x + box_h / 2;
+    ring_cy = box_y + box_h / 2;
+
+    draw_ring(c, ring_cx, ring_cy, ring_r, 3, COL_PURPLE_DK);
+    draw_progress_ring(c, ring_cx, ring_cy, ring_r, 3, circle_percent,
+                       COL_PURPLE_HI);
+
+    snprintf(pct, sizeof(pct), "%d%%", circle_percent);
+    {
+        int pw = line_width(l->text_tiny, pct);
+
+        draw_line(c, ring_cx - pw / 2,
+                  ring_cy - l->text_tiny / 2 - 1, l->text_tiny,
+                  circle_percent > 0 ? COL_WHITE : COL_DIM, pct);
+    }
+
+    {
+        int tx = ring_cx + ring_r + box_h / 6;
+        int right = box_x + box_w - box_h / 5;
+        int tw = right - tx;
+
+        if (tw > 10) {
+            draw_line_in(c, tx, box_y + box_h / 4, tw, l->text_small,
+                         l->text_small, COL_TEXT, "SEGURE O C\u00cdRCULO POR",
+                         0);
+            draw_line_in(c, tx, box_y + box_h / 2, tw, l->text_small,
+                         l->text_small, COL_TEXT, "5 SEGUNDOS PARA SAIR", 0);
+        }
+    }
+}
+
+typedef struct {
+    char button;      /* 'X', 'O', 'S' (square), 'T' (triangle) */
+    u32 color;
+    const char *label;
+} Hint;
+
+static void draw_button_glyph(Canvas *c, int x, int y, int size, char button,
+                              u32 color)
+{
+    int cx = x + size / 2;
+    int cy = y + size / 2;
+    int r = size / 2 - 1;
+
+    if (button == 'O') {
+        draw_ring(c, cx, cy, r, 2, color);
+    } else if (button == 'X') {
+        draw_segment(c, x + 2, y + 2, x + size - 2, y + size - 2, 2, color);
+        draw_segment(c, x + size - 2, y + 2, x + 2, y + size - 2, 2, color);
+    } else if (button == 'S') {
+        draw_segment(c, x + 2, y + 2, x + size - 2, y + 2, 2, color);
+        draw_segment(c, x + 2, y + size - 2, x + size - 2, y + size - 2, 2,
+                     color);
+        draw_segment(c, x + 2, y + 2, x + 2, y + size - 2, 2, color);
+        draw_segment(c, x + size - 2, y + 2, x + size - 2, y + size - 2, 2,
+                     color);
+    } else {
+        draw_segment(c, cx, y + 2, x + 2, y + size - 2, 2, color);
+        draw_segment(c, cx, y + 2, x + size - 2, y + size - 2, 2, color);
+        draw_segment(c, x + 2, y + size - 2, x + size - 2, y + size - 2, 2,
+                     color);
+    }
+}
+
+static void draw_footer(Canvas *c, const Layout *l, const Hint *hints,
+                        int hint_count, const char *right_text, int right_led)
+{
+    int y = c->height - l->footer_h;
+    int x = l->margin;
+    int i;
+    int glyph = l->text_small;
+    int gap = l->text_small;
+
+    fill_rect(c, l->margin, y, c->width - 2 * l->margin, 1, COL_BORDER);
+
+    for (i = 0; i < hint_count; i++) {
+        int label_w = line_width(l->text_small, hints[i].label);
+
+        draw_button_glyph(c, x, y + (l->footer_h - glyph) / 2, glyph,
+                          hints[i].button, hints[i].color);
+        x += glyph + glyph / 3;
+        draw_line(c, x, y + (l->footer_h - l->text_small) / 2, l->text_small,
+                  COL_TEXT, hints[i].label);
+        x += label_w + gap * 2;
+    }
+
+    if (right_text != NULL) {
+        int tw = line_width(l->text_small, right_text);
+        int tx = c->width - l->margin - tw;
+        int ty = y + (l->footer_h - l->text_small) / 2;
+
+        if (right_led >= 0) {
+            int led = l->text_small / 2;
+            int lx = tx - led - l->text_small / 2;
+
+            fill_rect(c, lx, ty + l->text_small / 2 - led / 2, led, led,
+                      right_led ? COL_GREEN : COL_AMBER);
+        }
+
+        draw_line(c, tx, ty, l->text_small,
+                  right_led == 0 ? COL_AMBER : COL_DIM, right_text);
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Sidebar                                                                   */
+/* ------------------------------------------------------------------------- */
+static void draw_icon(Canvas *c, int x, int y, int size, int index,
+                      u32 color)
+{
+    int cx = x + size / 2;
+    int cy = y + size / 2;
+
+    if (index == 0) {
+        /* chat bubble: outline with a tail */
+        int t = 2;
+        int bx = x + 1;
+        int by = y + size / 5;
+        int bw = size - 2;
+        int bh = size * 3 / 5;
+
+        draw_segment(c, bx, by, bx + bw, by, t, color);
+        draw_segment(c, bx, by + bh, bx + bw, by + bh, t, color);
+        draw_segment(c, bx, by, bx, by + bh, t, color);
+        draw_segment(c, bx + bw, by, bx + bw, by + bh, t, color);
+        draw_segment(c, bx + bw / 5, by + bh, bx + bw / 5, by + bh + size / 6,
+                     t, color);
+        draw_segment(c, bx + bw / 5, by + bh + size / 6, bx + bw / 3,
+                     by + bh, t, color);
+    } else if (index == 1) {
+        /* clock */
+        draw_ring(c, cx, cy, size / 2 - 1, 2, color);
+        draw_segment(c, cx, cy, cx, cy - size / 3, 2, color);
+        draw_segment(c, cx, cy, cx + size / 4, cy + size / 8, 2, color);
+    } else if (index == 2) {
+        /* five-point star */
+        int outer = size / 2 - 1;
+        int inner = outer * 9 / 20;
+        int px[10], py[10];
+        int i;
+
+        for (i = 0; i < 10; i++) {
+            double a = ((double)i * 36.0 - 90.0) *
+                       3.14159265358979323846 / 180.0;
+            double r = (i % 2 == 0) ? (double)outer : (double)inner;
+
+            px[i] = cx + (int)(cos(a) * r);
+            py[i] = cy + (int)(sin(a) * r);
+        }
+
+        for (i = 0; i < 10; i++)
+            draw_segment(c, px[i], py[i], px[(i + 1) % 10],
+                         py[(i + 1) % 10], 2, color);
+    } else {
+        /* gear */
+        draw_ring(c, cx, cy, size / 3, 3, color);
+        fill_rect(c, cx - 2, y, 4, size / 5, color);
+        fill_rect(c, cx - 2, y + size - size / 5, 4, size / 5, color);
+        fill_rect(c, x, cy - 2, size / 5, 4, color);
+        fill_rect(c, x + size - size / 5, cy - 2, size / 5, 4, color);
+    }
+}
+
+static void draw_sidebar(Canvas *c, const Layout *l, const AppState *app)
+{
+    int i;
+    int pad = l->item_h / 5;
+
+    for (i = 0; i < 4; i++) {
+        int y = l->side_y + i * (l->item_h + l->item_gap);
+        int selected = (i == app->menu_index);
+        int icon = l->item_h - pad;
+        u32 fill = selected ? COL_PURPLE_BG : COL_PANEL_2;
+        u32 border = selected ? COL_PURPLE : COL_BORDER;
+
+        if (selected) {
+            /* soft glow behind the selected row */
+            fill_round_rect(c, l->side_x - 2, y - 2, l->side_w + 4,
+                            l->item_h + 4, l->item_h / 4, COL_GLOW);
+        }
+
+        draw_panel(c, l->side_x, y, l->side_w, l->item_h, l->item_h / 4,
+                   fill, border);
+
+        if (selected)
+            fill_rect(c, l->side_x + 2, y + l->item_h / 4, 3,
+                      l->item_h / 2, COL_PURPLE_HI);
+
+        draw_icon(c, l->side_x + pad, y + (l->item_h - icon) / 2, icon,
+                  i, selected ? COL_WHITE : COL_DIM);
+
+        draw_line(c, l->side_x + pad + icon + pad,
+                  y + (l->item_h - l->text_body) / 2, l->text_body,
+                  selected ? COL_WHITE : COL_TEXT, MENU_LABELS_ACCENTED[i]);
+
+        /* chevron */
+        {
+            int cxx = l->side_x + l->side_w - pad;
+            int cyy = y + l->item_h / 2;
+            int s = l->item_h / 7;
+
+            draw_segment(c, cxx - s, cyy - s, cxx, cyy, 2,
+                         selected ? COL_PURPLE_HI : COL_BORDER);
+            draw_segment(c, cxx, cyy, cxx - s, cyy + s, 2,
+                         selected ? COL_PURPLE_HI : COL_BORDER);
+        }
+    }
+}
+
+static void draw_welcome_box(Canvas *c, const Layout *l)
+{
+    int h = l->item_h * 3 / 2;
+    int y = l->h - l->footer_h - l->margin - h;
+    int pad = l->item_h / 5;
+    int icon = l->text_body * 2;
+
+    /* Keep clear of the last sidebar entry. */
+    if (y < l->side_y + 4 * (l->item_h + l->item_gap))
+        return;
+
+    draw_panel(c, l->side_x, y, l->side_w, h, l->item_h / 4, COL_PANEL_2,
+               COL_BORDER);
+
+    draw_ring(c, l->side_x + pad + icon / 2, y + pad + icon / 2, icon / 2, 2,
+              COL_PURPLE);
+    draw_line(c, l->side_x + pad + icon / 2 - 1, y + pad + icon / 4, l->text_small,
+              COL_PURPLE_HI, "i");
+
+    draw_line(c, l->side_x + pad + icon + pad / 2, y + pad, l->text_small,
+              COL_WHITE, "Bem-vindo ao PS3 CHATGPT!");
+
+    draw_wrapped_text(c, l->side_x + pad + icon + pad / 2,
+                      y + pad + l->text_small * 3 / 2, l->text_tiny, COL_DIM,
+                      l->side_w - (pad * 3 + icon),
+                      "Fa\u00e7a perguntas, explore ideias e muito mais.", 3);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Chat                                                                      */
+/* ------------------------------------------------------------------------- */
+static int bubble_measure(Message *m, const Layout *l, int max_w, int size,
+                          int pad)
+{
+    int avail = max_w - 2 * pad;
+    int i;
+
+    (void)l;
+
+    if (avail < size * 2)
+        avail = size * 2;
+
+    if (m->measured_gen == g_layout_gen)
+        return m->span_count;
+
+    m->span_count = wrap_text(m->text, size, avail, m->spans,
+                              MAX_BUBBLE_LINES);
+
+    m->bubble_w = 0;
+    for (i = 0; i < m->span_count; i++) {
+        static char tmp[MAX_INPUT_BYTES + 1];
+        int len = m->spans[i].len;
+
+        if (len > MAX_INPUT_BYTES)
+            len = MAX_INPUT_BYTES;
+        memcpy(tmp, m->text + m->spans[i].start, (size_t)len);
+        tmp[len] = '\0';
+
+        {
+            int w = line_width(size, tmp);
+
+            if (w > m->bubble_w)
+                m->bubble_w = w;
+        }
+    }
+
+    m->measured_gen = g_layout_gen;
+    return m->span_count;
+}
+
+static int message_height(Message *m, const Layout *l, int max_w)
+{
+    int pad = l->text_body / 2;
+    int line_h = l->text_body + l->text_body * 2 / 5;
+    int lines = bubble_measure(m, l, max_w, l->text_body, pad);
+
+    return lines * line_h + pad * 2;
+}
+
+static void draw_avatar(Canvas *c, int cx, int cy, int radius, int user)
+{
+    draw_ring(c, cx, cy, radius, 2, user ? COL_PURPLE : COL_PURPLE_DK);
+
+    if (user) {
+        int head = radius / 2;
+
+        fill_rect(c, cx - head / 2, cy - radius / 2, head, head, COL_PURPLE_HI);
+        fill_rect(c, cx - radius / 2, cy + 1, radius, head, COL_PURPLE_HI);
+    } else {
+        int size = radius;
+        int w = line_width(size, "AI");
+
+        draw_line(c, cx - w / 2, cy - size / 2, size, COL_WHITE, "AI");
+    }
+}
+
+static void draw_message(Canvas *c, const Layout *l, Message *m, int y,
+                         int content_x, int content_w)
+{
+    int align_right = (m->role == 0);
+    int pad = l->text_body / 2;
+    int line_h = l->text_body + l->text_body * 2 / 5;
+    int lines = bubble_measure(m, l, content_w, l->text_body, pad);
+    int bw = m->bubble_w + pad * 2;
+    int bh = lines * line_h + pad * 2;
+    int avatar_r = l->text_body * 3 / 4;
+    int bx;
+    int i;
+    u32 fill = align_right ? COL_PURPLE_BG : COL_PANEL;
+    u32 border = align_right ? COL_PURPLE : COL_BORDER;
+
+    if (bw > content_w)
+        bw = content_w;
+
+    bx = align_right ? (content_x + content_w - bw) : content_x;
+
+    if (align_right)
+        fill_round_rect(c, bx - 2, y - 2, bw + 4, bh + 4, l->item_h / 6,
+                        COL_GLOW);
+
+    draw_panel(c, bx, y, bw, bh, l->item_h / 6, fill, border);
+
+    for (i = 0; i < lines; i++)
+        draw_span(c, bx + pad, y + pad + i * line_h, l->text_body, COL_WHITE,
+                  m->text, m->spans[i]);
+
+    if (align_right)
+        draw_avatar(c, content_x + content_w + l->text_body + avatar_r,
+                    y + bh / 2, avatar_r, 1);
+    else
+        draw_avatar(c, content_x - l->text_body - avatar_r,
+                    y + bh / 2, avatar_r, 0);
+}
+
+static void draw_history(Canvas *c, const Layout *l, AppState *app,
+                         int x, int y, int w, int h)
+{
+    int inner_pad = l->text_body;
+    int avatar_r = l->text_body * 3 / 4;
+    int avatar_col = l->text_body + 2 * avatar_r;
+    int content_x = x + inner_pad + avatar_col;
+    int content_w = w - inner_pad * 2 - avatar_col * 2;
+    int max_w = content_w;
+    int gap = l->text_small;
+    int total = 0;
+    int i, yy;
+    int viewport;
+    int top, bottom;
+
+    draw_panel(c, x, y, w, h, l->item_h / 3, COL_PANEL_2, COL_BORDER);
+
+    viewport = h - inner_pad * 2;
+    top = y + inner_pad;
+    bottom = y + h - inner_pad;
+
+    for (i = 0; i < app->message_count; i++)
+        total += message_height(&app->messages[i], l, max_w) + gap;
+    if (total > 0)
+        total -= gap;
+
+    app->scroll = clamp_int(app->scroll, 0, total > viewport ? total - viewport : 0);
+
+    yy = bottom - total + app->scroll;
+
+    for (i = 0; i < app->message_count; i++) {
+        Message *m = &app->messages[i];
+        int mh = message_height(m, l, max_w);
+
+        if (yy + mh >= top && yy <= bottom)
+            draw_message(c, l, m, yy, content_x, content_w);
+
+        yy += mh + gap;
+    }
+
+    if (app->message_count == 0) {
+        draw_line_in(c, x + inner_pad, y, w - inner_pad * 2, h, l->text_body,
+                     COL_DIM, "Nenhuma mensagem ainda.", 1);
+    }
+
+    /* scroll indicator */
+    if (total > viewport) {
+        int track_h = h - inner_pad * 2;
+        int thumb_h = track_h * viewport / total;
+        int max_scroll = total - viewport;
+        int pos = track_h - thumb_h -
+                  (track_h - thumb_h) * app->scroll / (max_scroll ? max_scroll : 1);
+
+        if (thumb_h < l->text_small)
+            thumb_h = l->text_small;
+
+        fill_rect(c, x + w - inner_pad / 2 - 2, y + inner_pad + pos, 3,
+                  thumb_h, COL_PURPLE_DK);
+    }
+}
+
+static void draw_input(Canvas *c, const Layout *l, const AppState *app,
+                       int cursor_on)
+{
+    int x = l->panel_x;
+    int y = l->input_y;
+    int w = l->panel_w;
+    int h = l->input_h;
+    int btn_w = w * 190 / 1000;
+    int pad = l->text_body;
+    int field_x = x + pad;
+    int field_w = w - pad * 3 - btn_w;
+    int field_h = h - pad * 2;
+    int text_y = y + pad + (field_h - l->text_body) / 2;
+    int counter_w;
+    char counter[16];
+    const char *last_line;
+    int start;
+    int cursor_x;
+    int avail;
+
+    /* Glow + panel: the box is the visual focus of the screen. */
+    fill_round_rect(c, x - 3, y - 3, w + 6, h + 6, l->item_h / 4, COL_GLOW);
+    draw_panel(c, x, y, w, h, l->item_h / 4, COL_PANEL, COL_PURPLE);
+
+    avail = field_w - pad;
+
+    last_line = strrchr(app->input, '\n');
+    last_line = last_line != NULL ? last_line + 1 : app->input;
+
+    start = fit_start(last_line, l->text_body, avail);
+
+    if (app->input_len == 0) {
+        draw_line(c, field_x, text_y, l->text_body, COL_DIM,
+                  "Digite sua mensagem aqui...");
+        cursor_x = field_x;
+    } else {
+        draw_line(c, field_x, text_y, l->text_body, COL_WHITE,
+                  last_line + start);
+        cursor_x = field_x + line_width(l->text_body, last_line + start);
+    }
+
+    if (cursor_on) {
+        int cursor_h = l->text_body + l->text_body / 3;
+
+        fill_rect(c, cursor_x + 1, text_y - l->text_body / 4, 2, cursor_h,
+                  COL_PURPLE_HI);
+    }
+
+    snprintf(counter, sizeof(counter), "%d/%d", app->input_chars,
+             MAX_INPUT_CHARS);
+    counter_w = line_width(l->text_tiny, counter);
+    draw_line(c, field_x + field_w - counter_w - pad / 2,
+              y + h - l->text_tiny - pad / 2, l->text_tiny,
+              app->input_chars >= MAX_INPUT_CHARS ? COL_AMBER : COL_DIM,
+              counter);
+
+    /* Send button */
+    {
+        int bx = x + w - pad - btn_w;
+        int by = y + pad;
+        int bh = h - pad * 2;
+        int label_y = by + (bh - l->text_body) / 2;
+        int icon_x = bx + pad;
+        int icon_y = by + bh / 2;
+
+        fill_round_rect(c, bx, by, btn_w, bh, bh / 4, COL_PURPLE);
+        /* paper plane */
+        draw_segment(c, icon_x, icon_y - l->text_body / 2,
+                     icon_x + l->text_body, icon_y, 2, COL_WHITE);
+        draw_segment(c, icon_x + l->text_body, icon_y, icon_x,
+                     icon_y + l->text_body / 2, 2, COL_WHITE);
+        draw_segment(c, icon_x, icon_y - l->text_body / 2, icon_x,
+                     icon_y + l->text_body / 2, 2, COL_WHITE);
+
+        draw_line(c, icon_x + l->text_body + pad / 2, label_y, l->text_body,
+                  COL_WHITE, "Enviar");
+    }
+}
+
+static void draw_suggestions(Canvas *c, const Layout *l, const AppState *app)
+{
+    int x = l->panel_x;
+    int y = l->input_y - l->input_h - 8;
+    int card_h = l->text_body * 2 + l->text_small;
+    int count = 4;
+    int i;
+    int h = count * (card_h + l->text_small) + l->text_title +
+            l->text_small * 3;
+
+    y = clamp_int(y - h, l->panel_y, y - h);
+    if (y + h > l->input_y - 8)
+        h = l->input_y - 8 - y;
+
+    draw_panel(c, x, y, l->panel_w, h, l->item_h / 3, COL_PANEL, COL_PURPLE);
+
+    draw_line(c, x + l->text_body, y + l->text_small, l->text_body,
+              COL_WHITE, "Sugest\u00f5es");
+    draw_line_right(c, x + l->panel_w - l->text_body, y + l->text_small,
+                    l->text_tiny, COL_DIM, "\u25b3 FECHAR");
+
+    for (i = 0; i < count; i++) {
+        int cy = y + l->text_title + l->text_small +
+                 i * (card_h + l->text_small);
+        int cx = x + l->text_body;
+        int cw = l->panel_w - l->text_body * 2;
+        int selected = (i == app->suggestion_index);
+
+        if (cy + card_h > y + h)
+            break;
+
+        draw_panel(c, cx, cy, cw, card_h, l->item_h / 6,
+                   selected ? COL_PURPLE_BG : COL_PANEL_2,
+                   selected ? COL_PURPLE : COL_BORDER);
+
+        draw_line(c, cx + l->text_body, cy + l->text_small / 2,
+                  l->text_body, selected ? COL_WHITE : COL_TEXT,
+                  SUGGESTIONS[i]);
+        draw_line(c, cx + l->text_body,
+                  cy + l->text_small / 2 + l->text_body + l->text_tiny / 2,
+                  l->text_tiny, COL_DIM,
+                  "X para usar esta sugest\u00e3o");
+    }
+}
+
+/* ------------------------------------------------------------------------- */
+/* Menu                                                                      */
+/* ------------------------------------------------------------------------- */
+static void draw_menu_hero(Canvas *c, const Layout *l)
+{
+    int x = l->panel_x;
+    int y = l->panel_y;
+    int w = l->panel_w;
+    int h = l->h - l->footer_h - l->margin - y;
+    int cx = x + w / 2;
+    int cy = y + h * 42 / 100;
+    int r = h / 5;
+
+    draw_panel(c, x, y, w, h, l->item_h / 3, COL_PANEL_2, COL_BORDER);
+
+    /* Orbit rings around the mark. */
+    draw_ring(c, cx, cy, r + h / 16, 2, COL_PURPLE_DK);
+    draw_progress_ring(c, cx, cy, r + h / 16, 3, 62, COL_PURPLE);
+    draw_progress_ring(c, cx, cy, r + h / 16, 3, 12, COL_PURPLE_HI);
+
+    /* Stylised mark: three interlocking rings around a core. */
+    {
+        int i;
+        int lobe = r / 3;
+
+        for (i = 0; i < 3; i++) {
+            double a = ((double)i * 120.0 - 90.0) *
+                       3.14159265358979323846 / 180.0;
+            int lx = cx + (int)(cos(a) * (double)lobe);
+            int ly = cy + (int)(sin(a) * (double)lobe);
+
+            draw_ring(c, lx, ly, lobe, 3, i == 0 ? COL_PURPLE_HI : COL_PURPLE);
+        }
+
+        fill_rect(c, cx - r / 12, cy - r / 12, r / 6, r / 6, COL_WHITE);
+    }
+
+    draw_line_centered(c, cy + r + h / 12, l->text_big, COL_WHITE, "ChatGPT");
+    draw_line_centered(c, cy + r + h / 12 + l->text_big * 3 / 2, l->text_small,
+                       COL_DIM, "SEU ASSISTENTE DE IA NO PS3");
+
+    draw_line_centered(c, y + h - l->text_body * 3, l->text_small, COL_AMBER,
+                       "MODO LOCAL - NENHUMA IA CONECTADA");
+    draw_line_centered(c, y + h - l->text_body * 3 + l->text_small * 3 / 2,
+                       l->text_tiny, COL_DIM,
+                       "A ponte com o servi\u00e7o de IA entra na pr\u00f3xima etapa");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Settings                                                                  */
+/* ------------------------------------------------------------------------- */
+static void draw_setting_row(Canvas *c, const Layout *l, int x, int y, int w,
+                             const char *label, const char *value, u32 color)
+{
+    int h = l->text_body * 2;
+
+    draw_line(c, x, y, l->text_small, COL_DIM, label);
+    draw_line_right(c, x + w, y, l->text_small, color, value);
+    fill_rect(c, x, y + h, w, 1, COL_BORDER);
+}
+
+static void draw_settings(Canvas *c, const Layout *l, int freetype_ok,
+                          u16 width, u16 height)
+{
+    int x = l->panel_x;
+    int y = l->panel_y;
+    int w = l->panel_w;
+    int h = l->h - l->footer_h - l->margin - y;
+    int pad = l->text_body * 2;
+    int row = y + pad + l->text_title + l->text_body + l->text_small * 2;
+    int iw = w - pad * 2;
+    char resolution[32];
+    char kb[32];
+
+    draw_panel(c, x, y, w, h, l->item_h / 3, COL_PANEL_2, COL_BORDER);
+
+    draw_line(c, x + pad, y + pad, l->text_title, COL_WHITE, "Configura\u00e7\u00f5es");
+    draw_line(c, x + pad, y + pad + l->text_title + l->text_tiny,
+              l->text_small, COL_DIM,
+              "Informa\u00e7\u00f5es locais desta compila\u00e7\u00e3o");
+
+    snprintf(resolution, sizeof(resolution), "%ux%u XRGB", width, height);
+    snprintf(kb, sizeof(kb), "%s", input_keyboard_connected()
+             ? "CONECTADO" : "AUSENTE");
+
+    draw_setting_row(c, l, x + pad, row, iw, "RESOLU\u00c7\u00c3O", resolution,
+                     COL_TEXT);
+    row += l->text_body * 2 + l->text_small;
+    draw_setting_row(c, l, x + pad, row, iw, "TECLADO USB", kb,
+                     input_keyboard_connected() ? COL_GREEN : COL_AMBER);
+    row += l->text_body * 2 + l->text_small;
+    draw_setting_row(c, l, x + pad, row, iw, "CONTROLE",
+                     input_pad_connected() ? "CONECTADO" : "AUSENTE",
+                     input_pad_connected() ? COL_GREEN : COL_AMBER);
+    row += l->text_body * 2 + l->text_small;
+    draw_setting_row(c, l, x + pad, row, iw, "FONTE INTER / FREETYPE",
+                     freetype_ok ? "CARREGADA" : "FALLBACK BITMAP",
+                     freetype_ok ? COL_GREEN : COL_AMBER);
+    row += l->text_body * 2 + l->text_small;
+    draw_setting_row(c, l, x + pad, row, iw, "MODO", "LOCAL / OFFLINE",
+                     COL_TEXT);
+    row += l->text_body * 2 + l->text_small;
+    draw_setting_row(c, l, x + pad, row, iw, "SA\u00cdDA",
+                     "SEGURE O C\u00cdRCULO POR 5 SEGUNDOS", COL_TEXT);
+
+    row += l->text_body * 3;
+
+    draw_line(c, x + pad, row, l->text_small, COL_DIM,
+              "Os cr\u00e9ditos aparecem na inicializa\u00e7\u00e3o.");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Credits                                                                   */
+/* ------------------------------------------------------------------------- */
+static void draw_credits(Canvas *c, const Layout *l, unsigned frame,
+                         int freetype_ok)
 {
     const char *title = "PS3 CHATGPT";
     const char *name = "MATHEUS VITCHENZO";
@@ -330,11 +1609,11 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
     if (scale < 2)
         scale = 2;
 
-    size = FONT_UNIT * scale;
+    size = l->text_body * scale;
     title_size = c->height / 20;
 
     fill_background(c);
-    draw_frame(c);
+    draw_corner_ticks(c, l, COL_PANEL);
 
     draw_line_centered(c, y, title_size, COL_CYAN, title);
 
@@ -360,144 +1639,244 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
             ? "FREETYPE RUNTIME OK"
             : "FREETYPE TEST FAILED";
         u32 ft_color = freetype_ok ? COL_GREEN : COL_AMBER;
-        int ft_size = FONT_UNIT * (scale > 2 ? 2 : scale);
+        int ft_size = l->text_small;
 
         y += size * 3 / 2;
         draw_line_centered(c, y, ft_size, ft_color, ft_status);
     }
 
     if (blink)
-        fill_rect(c, center - 3 * scale, c->height - 70,
-                  6 * scale, 3 * scale, COL_CYAN);
+        fill_rect(c, center - 3 * scale, c->height - 70, 6 * scale,
+                  3 * scale, COL_CYAN);
 }
 
 /* ------------------------------------------------------------------------- */
-/* Screen                                                                    */
+/* Scene                                                                     */
 /* ------------------------------------------------------------------------- */
-static void fill_background(Canvas *c)
+static void render_scene(Canvas *c, const Layout *l, AppState *app,
+                         unsigned frame, int cursor_on, int circle_percent,
+                         u16 width, u16 height)
 {
-    int y, x;
+    static const Hint MENU_HINTS[] = {
+        { 'X', COL_CYAN, "Selecionar" },
+        { 'O', COL_AMBER, "Voltar" },
+        { 'S', COL_PURPLE_HI, "Sugerir" },
+        { 'T', COL_GREEN, "Configura\u00e7\u00f5es" }
+    };
+    static const Hint CHAT_HINTS[] = {
+        { 'X', COL_CYAN, "Selecionar" },
+        { 'O', COL_AMBER, "Voltar" },
+        { 'S', COL_PURPLE_HI, "Limpar" },
+        { 'T', COL_GREEN, "Sugest\u00f5es" }
+    };
+    char kb_status[40];
 
-    for (y = 0; y < c->height; y++) {
-        int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
-        int r = 4 + (t * 4) / 255;
-        int g = 7 + (t * 9) / 255;
-        int b = 11 + (t * 14) / 255;
-        u32 color = ((u32)r << 16) | ((u32)g << 8) | (u32)b;
-        u32 scan = (((u32)(r * 2 / 3)) << 16) | (((u32)(g * 2 / 3)) << 8) |
-                   (u32)(b * 2 / 3);
-
-        for (x = 0; x < c->width; x++)
-            c->pixels[y * c->width + x] = (y % 3 == 0) ? scan : color;
+    if (g_layout_gen != width * 4096 + height) {
+        g_layout_gen = width * 4096 + height;
+        {
+            int i;
+            for (i = 0; i < app->message_count; i++)
+                app->messages[i].measured_gen = 0;
+        }
     }
-}
 
-static void draw_frame(Canvas *c)
-{
-    int margin = c->width / 40;
-    int len = c->width / 20;
-    int thick = c->height > 700 ? 2 : 1;
-
-    if (margin < 8)
-        margin = 8;
-
-    /* Outer bracket frame: four corner ticks instead of a heavy border. */
-    fill_rect(c, margin, margin, len, thick, COL_PANEL);
-    fill_rect(c, margin, margin, thick, len, COL_PANEL);
-    fill_rect(c, c->width - margin - len, margin, len, thick, COL_PANEL);
-    fill_rect(c, c->width - margin - thick, margin, thick, len, COL_PANEL);
-    fill_rect(c, margin, c->height - margin - thick, len, thick, COL_PANEL);
-    fill_rect(c, margin, c->height - margin - len, thick, len, COL_PANEL);
-    fill_rect(c, c->width - margin - len, c->height - margin - thick, len, thick, COL_PANEL);
-    fill_rect(c, c->width - margin - thick, c->height - margin - len, thick, len, COL_PANEL);
-}
-
-static void render(Canvas *c, unsigned frame)
-{
-    static const char SUBTITLE[] = "PHASE 0 - BOOT VERIFICATION COMPLETE";
-    static const char FOOTER_LEFT[] = "HEN 4.93 / HFW - PS3 SUPER SLIM";
-    static const char FOOTER_RIGHT[] = "START PARA SAIR";
-
-    int margin, small, header_size, main_size, sub_size;
-    int line_w, line_y, sub_y, foot_y;
-    int blink;
+    if (app->screen == SCREEN_CREDITS) {
+        draw_credits(c, l, frame, g_freetype_ok);
+        return;
+    }
 
     fill_background(c);
-    draw_frame(c);
+    draw_corner_ticks(c, l, COL_PANEL);
 
-    margin = c->width / 40;
-    if (margin < 8)
-        margin = 8;
+    snprintf(kb_status, sizeof(kb_status), "TECLADO USB %s",
+             input_keyboard_connected() ? "CONECTADO" : "AUSENTE");
 
-    /* Header row */
-    small = c->height / 360;
-    if (small < 1)
-        small = 1;
-    header_size = FONT_UNIT * small;
-    draw_line(c, margin, margin, header_size, COL_DIM, "PS3 CHATGPT // HOMEBREW");
+    if (app->screen == SCREEN_MENU) {
+        draw_header(c, l, "POWERED BY CHATGPT", circle_percent);
+        draw_sidebar(c, l, app);
+        draw_welcome_box(c, l);
+        draw_menu_hero(c, l);
+        draw_footer(c, l, MENU_HINTS, 4, kb_status,
+                    input_keyboard_connected());
+    } else if (app->screen == SCREEN_SETTINGS) {
+        draw_header(c, l, "CONFIGURA\u00c7\u00d5ES LOCAIS", circle_percent);
+        draw_sidebar(c, l, app);
+        draw_settings(c, l, g_freetype_ok, width, height);
+        draw_footer(c, l, MENU_HINTS, 4, kb_status,
+                    input_keyboard_connected());
+    } else {
+        draw_header(c, l, "CONVERSE, PERGUNTE, EXPLORE...",
+                    circle_percent);
+        draw_sidebar(c, l, app);
+        draw_history(c, l, app, l->panel_x, l->panel_y, l->panel_w,
+                     l->input_y - l->panel_y - l->text_small);
+        draw_input(c, l, app, cursor_on);
+        draw_footer(c, l, CHAT_HINTS, 4, kb_status,
+                    input_keyboard_connected());
 
-    {
-        const char *tag = "PHASE 0";
-        int w = line_width(header_size, tag);
-
-        draw_line(c, c->width - margin - w, margin, header_size, COL_AMBER, tag);
+        if (app->show_suggestions)
+            draw_suggestions(c, l, app);
     }
+}
 
-    /* Main statement, sized so it always fits the screen width. */
-    main_size = main_line_size(c->width);
-    line_w = line_width(main_size, MAIN_LINE);
-    line_y = c->height / 2 - main_size / 2 - c->height / 18;
+/* ------------------------------------------------------------------------- */
+/* Input handling                                                            */
+/* ------------------------------------------------------------------------- */
+static void open_chat(AppState *app, int scroll_top)
+{
+    app->screen = SCREEN_CHAT;
+    app->show_suggestions = 0;
+    app->menu_index = scroll_top ? 1 : 0;
 
-    /* Soft glow pass, then the crisp pass on top. */
-    draw_line(c, (c->width - line_w) / 2 + main_size / 12,
-              line_y + main_size / 12, main_size, COL_GLOW, MAIN_LINE);
-    draw_line(c, (c->width - line_w) / 2, line_y, main_size, COL_WHITE, MAIN_LINE);
+    /* The history view clamps the offset to the real content height. */
+    app->scroll = scroll_top ? (1 << 28) : 0;
+}
 
-    /* Separator, clear of the descenders of the line above. */
-    fill_rect(c, (c->width - line_w) / 2, line_y + main_size + main_size / 4,
-              line_w, main_size / 20 > 0 ? main_size / 20 : 1, COL_CYAN);
+static void handle_event(AppState *app, const InputEvent *ev)
+{
+    switch (app->screen) {
+    case SCREEN_CREDITS:
+        if (ev->type != EV_NONE)
+            app->screen = SCREEN_MENU;
+        break;
 
-    /* Status row */
-    sub_size = main_size / 3;
-    if (sub_size < FONT_UNIT * 2)
-        sub_size = FONT_UNIT * 2;
-    sub_y = line_y + main_size * 17 / 10;
+    case SCREEN_MENU:
+        switch (ev->type) {
+        case EV_UP:
+        case EV_SCROLL_UP:
+            app->menu_index = (app->menu_index + 3) % 4;
+            break;
+        case EV_DOWN:
+        case EV_SCROLL_DOWN:
+        case EV_PAGE_DOWN:
+            app->menu_index = (app->menu_index + 1) % 4;
+            break;
+        case EV_PAGE_UP:
+            app->menu_index = (app->menu_index + 3) % 4;
+            break;
+        case EV_CONFIRM:
+            switch (app->menu_index) {
+            case 0:
+                open_chat(app, 0);
+                break;
+            case 1:
+                open_chat(app, 1);
+                break;
+            case 2:
+                open_chat(app, 0);
+                app->show_suggestions = 1;
+                app->suggestion_index = 0;
+                break;
+            default:
+                app->screen = SCREEN_SETTINGS;
+                break;
+            }
+            break;
+        case EV_SQUARE:
+            open_chat(app, 0);
+            app->show_suggestions = 1;
+            app->suggestion_index = 0;
+            break;
+        case EV_TRIANGLE:
+            app->screen = SCREEN_SETTINGS;
+            break;
+        default:
+            break;
+        }
+        break;
 
-    /* Status LED, immediately left of the centred subtitle. */
-    {
-        int sw = line_width(sub_size, SUBTITLE);
-        int sx = (c->width - sw) / 2;
-        int led = sub_size * 2 / 5;
+    case SCREEN_SETTINGS:
+        if (ev->type == EV_CANCEL || ev->type == EV_CONFIRM ||
+            ev->type == EV_TRIANGLE)
+            app->screen = SCREEN_MENU;
+        break;
 
-        fill_rect(c, sx - sub_size, sub_y + sub_size / 10, led, led, COL_GREEN);
-        draw_line(c, sx, sub_y, sub_size, COL_CYAN, SUBTITLE);
-    }
+    case SCREEN_CHAT:
+        if (app->show_suggestions) {
+            switch (ev->type) {
+            case EV_UP:
+                app->suggestion_index = (app->suggestion_index + 3) % 4;
+                break;
+            case EV_DOWN:
+                app->suggestion_index = (app->suggestion_index + 1) % 4;
+                break;
+            case EV_CONFIRM:
+                {
+                    const char *p = SUGGESTIONS[app->suggestion_index];
 
-    /* Blinking cursor under the status row. */
-    blink = (int)((frame / 30) % 2);
-    if (blink) {
-        int cw = sub_size * 2 / 5;
+                    input_clear(app);
+                    while (*p != '\0') {
+                        int cp = decode_char(&p);
 
-        fill_rect(c, (c->width - cw) / 2, sub_y + sub_size * 9 / 10, cw,
-                  sub_size / 5 > 0 ? sub_size / 5 : 1, COL_CYAN);
-    }
+                        if (cp > 0)
+                            input_append(app, (u32)cp);
+                    }
+                }
+                app->show_suggestions = 0;
+                break;
+            case EV_CANCEL:
+            case EV_TRIANGLE:
+                app->show_suggestions = 0;
+                break;
+            default:
+                break;
+            }
+            break;
+        }
 
-    /* Footer */
-    foot_y = c->height - margin - FONT_UNIT * small;
-    draw_line(c, margin, foot_y, header_size, COL_DIM, FOOTER_LEFT);
-    {
-        int w = line_width(header_size, FOOTER_RIGHT);
-
-        draw_line(c, c->width - margin - w, foot_y, header_size, COL_DIM,
-                  FOOTER_RIGHT);
+        switch (ev->type) {
+        case EV_TEXT:
+            input_append(app, ev->codepoint);
+            break;
+        case EV_BACKSPACE:
+            input_backspace(app);
+            break;
+        case EV_NEWLINE:
+            input_append(app, '\n');
+            break;
+        case EV_SUBMIT:
+        case EV_CONFIRM:
+            chat_send(app);
+            break;
+        case EV_SQUARE:
+            input_clear(app);
+            break;
+        case EV_TRIANGLE:
+            app->show_suggestions = 1;
+            app->suggestion_index = 0;
+            break;
+        case EV_CANCEL:
+            app->screen = SCREEN_MENU;
+            app->menu_index = 0;
+            break;
+        case EV_UP:
+        case EV_SCROLL_UP:
+            app->scroll += 40;
+            break;
+        case EV_DOWN:
+        case EV_SCROLL_DOWN:
+            app->scroll -= 40;
+            if (app->scroll < 0)
+                app->scroll = 0;
+            break;
+        case EV_PAGE_UP:
+            app->scroll += 300;
+            break;
+        case EV_PAGE_DOWN:
+            app->scroll -= 300;
+            if (app->scroll < 0)
+                app->scroll = 0;
+            break;
+        default:
+            break;
+        }
+        break;
     }
 }
 
 /* ------------------------------------------------------------------------- */
 /* Entry point                                                               */
 /* ------------------------------------------------------------------------- */
-static volatile int g_running = 1;
-
 static s32 g_sysutil_slot = -1;
 
 static void sysutil_callback(u64 status, u64 param, void *userdata)
@@ -505,8 +1884,9 @@ static void sysutil_callback(u64 status, u64 param, void *userdata)
     (void)param;
     (void)userdata;
 
+    /* XMB quit request. The controller path is the Circle hold in input.c. */
     if (status == SYSUTIL_EXIT_GAME)
-        g_running = 0;
+        input_request_quit();
 }
 
 /* Without a registered callback a quit request from the XMB is not handled
@@ -525,25 +1905,42 @@ static int register_sysutil_callback(void)
     return -1;
 }
 
-static void poll_pad(void)
+/* Preview hooks: only present when the host harness sets them, so a real PS3
+ * always starts with the credits and the menu. */
+static void apply_preview_hooks(AppState *app, int *hold_credits)
 {
-    padInfo info;
-    padData data;
-    unsigned i;
+    const char *screen = getenv("PS3CHAT_PREVIEW");
+    const char *seed = getenv("PS3CHAT_PREVIEW_MESSAGE");
+    const char *text = getenv("PS3CHAT_PREVIEW_INPUT");
 
-    memset(&info, 0, sizeof(info));
-    memset(&data, 0, sizeof(data));
-
-    if (ioPadGetInfo(&info) != 0)
+    if (screen == NULL)
         return;
 
-    for (i = 0; i < PAD_PORTS; i++) {
-        if (info.status[i] == 0)
-            continue;
-        if (ioPadGetData(i, &data) != 0)
-            continue;
-        if (data.BTN_START)
-            g_running = 0;
+    *hold_credits = 1;
+
+    if (strcmp(screen, "menu") == 0) {
+        app->screen = SCREEN_MENU;
+    } else if (strcmp(screen, "chat") == 0) {
+        app->screen = SCREEN_CHAT;
+    } else if (strcmp(screen, "suggestions") == 0) {
+        app->screen = SCREEN_CHAT;
+        app->show_suggestions = 1;
+    } else if (strcmp(screen, "settings") == 0) {
+        app->screen = SCREEN_SETTINGS;
+    }
+
+    if (seed != NULL)
+        message_add(app, 0, seed);
+
+    if (text != NULL) {
+        const char *p = text;
+
+        while (*p != '\0') {
+            int cp = decode_char(&p);
+
+            if (cp > 0)
+                input_append(app, (u32)cp);
+        }
     }
 }
 
@@ -553,7 +1950,13 @@ int main(void)
     unsigned frame = 0;
     int current = 0;
     u64 credits_start = 0;
-    int show_credits = 1;
+    int hold_credits = 0;
+    int cursor_on = 0;
+    int last_circle = -1;
+    int last_kb = -1;
+    int last_pad = -1;
+    AppState app;
+    Layout layout;
 
     if (fb_init(&width, &height) != 0) {
         printf("PS3 CHATGPT: framebuffer init failed\n");
@@ -561,59 +1964,102 @@ int main(void)
     }
 
     printf("PS3 CHATGPT - SYSTEM ONLINE (%ux%u)\n", width, height);
-    int freetype_ok = (fb_freetype_test(
-    "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf"
-) == 0);
 
-    /* Every screen goes through the FreeType path when the face loaded; the
-     * bitmap font is only the fallback. */
-    g_font_ready = freetype_ok;
-    credits_start = sysGetSystemTime();
+    g_freetype_ok = (fb_freetype_test(
+        "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf") == 0);
+    g_font_ready = g_freetype_ok;
 
-    ioPadInit(PAD_PORTS);
+    compute_layout(&layout, (int)width, (int)height);
+    g_layout_gen = (int)width * 4096 + (int)height;
+
+    app_init(&app);
+    apply_preview_hooks(&app, &hold_credits);
+
+    input_init();
     if (register_sysutil_callback() != 0)
-        if (register_sysutil_callback() != 0) {
-    printf("PS3 CHATGPT: sysutil callback unavailable, XMB quit will not be handled\n");
-}
+        printf("PS3 CHATGPT: sysutil callback unavailable, "
+               "XMB quit will not be handled\n");
 
+    credits_start = (u64)sysGetSystemTime();
+
+    /* One draw per changed frame: the loop below only redraws when something
+     * actually changed, which keeps the PPU idle instead of repainting the
+     * whole screen 60 times a second. */
     {
         Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
 
-if (show_credits)
-    draw_credits(&canvas, frame++, freetype_ok);
-else
-    render(&canvas, frame++);
-
-        }
+        render_scene(&canvas, &layout, &app, frame++, cursor_on,
+                     input_circle_percent(), width, height);
+    }
     fb_present(0);
     current = 1;
-    while (g_running) {
+
+    while (!input_quit_requested()) {
         Canvas canvas = { fb_buffer_ptr(current), (int)width, (int)height };
+        InputEvent events[16];
+        int count;
+        int i;
+        int dirty = 0;
+        u64 now;
+        int blink;
+        int percent;
 
         sysUtilCheckCallback();
-        poll_pad();
 
-        if (!g_running)
-            break;
+        count = input_poll(events, 16);
+        for (i = 0; i < count; i++) {
+            handle_event(&app, &events[i]);
+            dirty = 1;
+        }
 
-fb_wait();
+        now = (u64)sysGetSystemTime();
 
-if (show_credits &&
-    (u64)sysGetSystemTime() - credits_start >= 4000000ULL)
-    show_credits = 0;
+        if (app.screen == SCREEN_CREDITS) {
+            if (!hold_credits && now - credits_start >= 4000000ULL)
+                app.screen = SCREEN_MENU;
+            frame++;
+        }
 
-if (show_credits)
-    draw_credits(&canvas, frame++, freetype_ok);
-else
-    render(&canvas, frame++);
+        blink = (int)((now / 500000ULL) & 1ULL);
+        if (blink != cursor_on) {
+            cursor_on = blink;
+            dirty = 1;
+        }
 
-fb_present(current);
-        current ^= 1;
+        percent = input_circle_percent();
+        if (percent != last_circle) {
+            last_circle = percent;
+            dirty = 1;
+        }
+
+        if (input_keyboard_connected() != last_kb) {
+            last_kb = input_keyboard_connected();
+            dirty = 1;
+        }
+
+        if (input_pad_connected() != last_pad) {
+            last_pad = input_pad_connected();
+            dirty = 1;
+        }
+
+        if (dirty) {
+            fb_wait();
+            render_scene(&canvas, &layout, &app, frame, cursor_on, percent,
+                         width, height);
+            fb_present(current);
+            current ^= 1;
+            frame++;
+        } else {
+            /* Idle: no drawing, no flip, no busy waiting. */
+            usleep(8000);
+        }
     }
+
 
     if (g_sysutil_slot >= 0)
         sysUtilUnregisterCallback(g_sysutil_slot);
-    ioPadEnd();
+
+    input_shutdown();
     fb_shutdown();
 
     printf("PS3 CHATGPT: exiting\n");

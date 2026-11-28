@@ -1,5 +1,5 @@
 #---------------------------------------------------------------------------------
-# PS3 CHATGPT - Fase 0
+# PS3 CHATGPT - Fase 1
 #
 # Native PSL1GHT (C) homebrew, cross-compiled for the PS3 PPU and packaged as an
 # installable NPDRM .pkg.
@@ -20,7 +20,7 @@ endif
 # Application / package identity
 #---------------------------------------------------------------------------------
 TARGET    := PS3-CHATGPT-TEST
-TITLE     := PS3 CHATGPT - Fase 0
+TITLE     := PS3 CHATGPT - Fase 1
 APPID     := CHATGPT01
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 ICON0     := data/ICON0.PNG
@@ -31,7 +31,7 @@ PKGFILES  := package_files
 #---------------------------------------------------------------------------------
 # Sources
 #---------------------------------------------------------------------------------
-OFILES := source/main.o source/fb.o
+OFILES := source/main.o source/fb.o source/input.o
 
 #---------------------------------------------------------------------------------
 # Code generation
