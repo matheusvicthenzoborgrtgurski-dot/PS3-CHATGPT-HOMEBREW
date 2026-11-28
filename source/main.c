@@ -663,7 +663,7 @@ static void poll_pad(void)
             down_pressed = data.BTN_DOWN ? 1 : 0;
             left_pressed = data.BTN_LEFT ? 1 : 0;
             right_pressed = data.BTN_RIGHT ? 1 : 0;
-             x_pressed = data.BTN_CROSS ? 1 : 0;
+            x_pressed = data.BTN_CROSS ? 1 : 0;
             break;
         }
     }
@@ -692,7 +692,7 @@ static void poll_pad(void)
         g_circle_was_pressed = 0;
         g_exit_countdown = 0;
     }
-        /* Navigate only on the initial button press */
+    /* Navigate only on the initial button press */
     if (up_pressed && !g_prev_up) {
         g_selected_item--;
         if (g_selected_item < 0)
@@ -752,10 +752,10 @@ int main(void)
     {
         Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
 
-if (show_credits)
-    draw_credits(&canvas, frame++, freetype_ok);
-else
-    render(&canvas, frame++);
+            if (show_credits)
+                draw_credits(&canvas, frame++, freetype_ok);
+            else
+                render(&canvas, frame++);
 
         }
     fb_present(0);
