@@ -39,6 +39,28 @@ u32 *fb_buffer_ptr(int index)
     return g_buf[index & 1];
 }
 
+/* No FreeType in the host preview: report failure so main.c exercises its
+ * bitmap fallback instead of calling into the PS3 renderer. */
+int fb_freetype_test(const char *font_path)
+{
+    (void)font_path;
+    return -1;
+}
+
+int fb_freetype_draw_text(u32 *pixels, int width, int height, int x, int y,
+                          int pixel_size, u32 color, const char *text)
+{
+    (void)pixels; (void)width; (void)height; (void)x; (void)y;
+    (void)pixel_size; (void)color; (void)text;
+    return -1;
+}
+
+int fb_freetype_text_width(int pixel_size, const char *text)
+{
+    (void)pixel_size; (void)text;
+    return -1;
+}
+
 void fb_wait(void) {}
 
 void fb_present(int index)

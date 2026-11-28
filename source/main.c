@@ -8,8 +8,9 @@
  * on a PS3 Super Slim running HFW 4.93 with HEN enabled.
  *
  * This phase is intentionally offline: no network, no AI API, no credentials.
- * Text is drawn with an embedded 5x7 bitmap font directly into the RSX
- * framebuffer, so the package has no external assets besides ICON0.PNG.
+ * Text is drawn into the RSX framebuffer with the bundled Inter face through
+ * FreeType (antialiased); the built-in 5x7 bitmap font remains as a fallback
+ * for when the font file cannot be loaded.
  */
 #include <stdio.h>
 #include <string.h>
@@ -229,6 +230,86 @@ static int text_width(const char *s, int scale)
     return (units - 1) * scale;
 }
 
+/* ------------------------------------------------------------------------- */
+/* UI text                                                                   */
+/* ------------------------------------------------------------------------- */
+/* FreeType pixel size used for one 5x7 bitmap scale step. The bitmap capitals
+ * are 7 px tall and Inter's cap height is about 0.73 em, so ~10 px keeps the
+ * text at the size the layout was designed for. */
+#define FONT_UNIT 10
+
+static int g_font_ready;
+
+static int bitmap_scale_for(int size)
+{
+    int scale = size / FONT_UNIT;
+
+    return scale < 1 ? 1 : scale;
+}
+
+/* Width of one line at the given pixel size, falling back to the bitmap font
+ * when the FreeType face is not available. */
+static int line_width(int size, const char *s)
+{
+    if (g_font_ready) {
+        int w = fb_freetype_text_width(size, s);
+
+        if (w > 0)
+            return w;
+    }
+
+    return text_width(s, bitmap_scale_for(size));
+}
+
+/* Draw one line of text. Inter is used when it was loaded, so the glyphs are
+ * antialiased; otherwise the bundled 5x7 bitmap font is used. */
+static void draw_line(Canvas *c, int x, int y, int size, u32 color, const char *s)
+{
+    if (g_font_ready) {
+        if (fb_freetype_draw_text(c->pixels, c->width, c->height, x, y, size,
+                                  color, s) > 0)
+            return;
+    }
+
+    draw_text(c, x, y, bitmap_scale_for(size), color, s);
+}
+
+static void draw_line_centered(Canvas *c, int y, int size, u32 color,
+                               const char *s)
+{
+    int w = line_width(size, s);
+
+    draw_line(c, (c->width - w) / 2, y, size, color, s);
+}
+
+static const char MAIN_LINE[] = "PS3 CHATGPT \xE2\x80\x94 SYSTEM ONLINE";
+
+/* Largest pixel size at which the main line still fits the screen width. The
+ * glyph metrics are measured once: the video mode never changes after init. */
+static int main_line_size(int width)
+{
+    static int cached_width;
+    static int cached_size;
+    int limit = width * 88 / 100;
+    int size, best;
+
+    if (cached_size > 0 && cached_width == width)
+        return cached_size;
+
+    best = FONT_UNIT;
+    for (size = FONT_UNIT; size <= 200; size += 2) {
+        int w = line_width(size, MAIN_LINE);
+
+        if (w <= 0 || w > limit)
+            break;
+        best = size;
+    }
+
+    cached_width = width;
+    cached_size = best;
+    return best;
+}
+
 static void fill_background(Canvas *c);
 static void draw_frame(Canvas *c);
 static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
@@ -242,81 +323,54 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
 
     int scale = c->height / 180;
     int center = c->width / 2;
+    int size, title_size;
     int y = c->height / 5;
     int blink = (frame / 20) % 2;
 
     if (scale < 2)
         scale = 2;
 
+    size = FONT_UNIT * scale;
+    title_size = c->height / 20;
+
     fill_background(c);
     draw_frame(c);
 
-{
-    int title_size = 36;
+    draw_line_centered(c, y, title_size, COL_CYAN, title);
 
-    int title_width = fb_freetype_text_width(
-        title_size,
-        title
-    );
+    /* Inter is taller than the bitmap caps, so the line steps are derived
+     * from the pixel size to keep the rows from touching. */
+    y += title_size + size / 3;
+    draw_line_centered(c, y, size, COL_WHITE, name);
 
-    if (title_width > 0) {
-        fb_freetype_draw_text(
-            c->pixels,
-            c->width,
-            c->height,
-            center - title_width / 2,
-            y,
-            title_size,
-            COL_CYAN,
-            title
-        );
-    } else {
-        draw_text(c, center - text_width(title, scale) / 2,
-                  y, scale, COL_CYAN, title);
-    }
-}
+    y += size * 5 / 4;
+    draw_line_centered(c, y, size, COL_DIM, role);
 
-    y += 12 * scale;
+    y += size * 5 / 4;
+    draw_line_centered(c, y, size, COL_CYAN, assistant);
 
-    draw_text(c, center - text_width(name, scale) / 2,
-              y, scale, COL_WHITE, name);
+    y += size * 5 / 4;
+    draw_line_centered(c, y, size, COL_DIM, credit);
 
-    y += 9 * scale;
+    y += size * 3 / 2;
+    draw_line_centered(c, y, size, COL_WHITE, tagline);
 
-    draw_text(c, center - text_width(role, scale) / 2,
-              y, scale, COL_DIM, role);
-
-    y += 13 * scale;
-
-    draw_text(c, center - text_width(assistant, scale) / 2,
-              y, scale, COL_CYAN, assistant);
-
-    y += 9 * scale;
-
-    draw_text(c, center - text_width(credit, scale) / 2,
-              y, scale, COL_DIM, credit);
-
-    y += 15 * scale;
-
-    draw_text(c, center - text_width(tagline, scale) / 2,
-              y, scale, COL_WHITE, tagline);
     {
-    const char *ft_status = freetype_ok
-        ? "FREETYPE RUNTIME OK"
-        : "FREETYPE TEST FAILED";
+        const char *ft_status = freetype_ok
+            ? "FREETYPE RUNTIME OK"
+            : "FREETYPE TEST FAILED";
+        u32 ft_color = freetype_ok ? COL_GREEN : COL_AMBER;
+        int ft_size = FONT_UNIT * (scale > 2 ? 2 : scale);
 
-    u32 ft_color = freetype_ok ? COL_GREEN : COL_AMBER;
-    int ft_scale = scale > 2 ? 2 : scale;
-
-    y += 12 * scale;
-
-    draw_text(c, center - text_width(ft_status, ft_scale) / 2,
-              y, ft_scale, ft_color, ft_status);
+        y += size * 3 / 2;
+        draw_line_centered(c, y, ft_size, ft_color, ft_status);
     }
+
     if (blink)
         fill_rect(c, center - 3 * scale, c->height - 70,
                   6 * scale, 3 * scale, COL_CYAN);
 }
+
 /* ------------------------------------------------------------------------- */
 /* Screen                                                                    */
 /* ------------------------------------------------------------------------- */
@@ -360,12 +414,12 @@ static void draw_frame(Canvas *c)
 
 static void render(Canvas *c, unsigned frame)
 {
-    static const char MAIN_LINE[] = "PS3 CHATGPT \xE2\x80\x94 SYSTEM ONLINE";
     static const char SUBTITLE[] = "PHASE 0 - BOOT VERIFICATION COMPLETE";
     static const char FOOTER_LEFT[] = "HEN 4.93 / HFW - PS3 SUPER SLIM";
     static const char FOOTER_RIGHT[] = "START PARA SAIR";
 
-    int margin, small, sub_scale, main_scale, line_w, line_y, sub_y, foot_y;
+    int margin, small, header_size, main_size, sub_size;
+    int line_w, line_y, sub_y, foot_y;
     int blink;
 
     fill_background(c);
@@ -379,60 +433,63 @@ static void render(Canvas *c, unsigned frame)
     small = c->height / 360;
     if (small < 1)
         small = 1;
-    draw_text(c, margin, margin, small, COL_DIM, "PS3 CHATGPT // HOMEBREW");
+    header_size = FONT_UNIT * small;
+    draw_line(c, margin, margin, header_size, COL_DIM, "PS3 CHATGPT // HOMEBREW");
 
     {
         const char *tag = "PHASE 0";
-        int w = text_width(tag, small);
-        draw_text(c, c->width - margin - w, margin, small, COL_AMBER, tag);
+        int w = line_width(header_size, tag);
+
+        draw_line(c, c->width - margin - w, margin, header_size, COL_AMBER, tag);
     }
 
     /* Main statement, sized so it always fits the screen width. */
-    main_scale = (c->width * 88 / 100) / text_width(MAIN_LINE, 1);
-    if (main_scale < 2)
-        main_scale = 2;
-    line_w = text_width(MAIN_LINE, main_scale);
-    line_y = c->height / 2 - (GLYPH_H * main_scale) / 2 - c->height / 18;
+    main_size = main_line_size(c->width);
+    line_w = line_width(main_size, MAIN_LINE);
+    line_y = c->height / 2 - main_size / 2 - c->height / 18;
 
     /* Soft glow pass, then the crisp pass on top. */
-    draw_text(c, (c->width - line_w) / 2 + main_scale, line_y + main_scale,
-              main_scale, COL_GLOW, MAIN_LINE);
-    draw_text(c, (c->width - line_w) / 2, line_y, main_scale, COL_WHITE, MAIN_LINE);
+    draw_line(c, (c->width - line_w) / 2 + main_size / 12,
+              line_y + main_size / 12, main_size, COL_GLOW, MAIN_LINE);
+    draw_line(c, (c->width - line_w) / 2, line_y, main_size, COL_WHITE, MAIN_LINE);
 
-    /* Separator */
-    fill_rect(c, (c->width - line_w) / 2, line_y + GLYPH_H * main_scale + 3 * main_scale,
-              line_w, main_scale / 2 > 0 ? main_scale / 2 : 1, COL_CYAN);
+    /* Separator, clear of the descenders of the line above. */
+    fill_rect(c, (c->width - line_w) / 2, line_y + main_size + main_size / 4,
+              line_w, main_size / 20 > 0 ? main_size / 20 : 1, COL_CYAN);
 
     /* Status row */
-    sub_scale = main_scale / 3;
-    if (sub_scale < 2)
-        sub_scale = 2;
-    sub_y = line_y + GLYPH_H * main_scale + 7 * main_scale;
+    sub_size = main_size / 3;
+    if (sub_size < FONT_UNIT * 2)
+        sub_size = FONT_UNIT * 2;
+    sub_y = line_y + main_size * 17 / 10;
 
     /* Status LED, immediately left of the centred subtitle. */
     {
-        int sw = text_width(SUBTITLE, sub_scale);
+        int sw = line_width(sub_size, SUBTITLE);
         int sx = (c->width - sw) / 2;
+        int led = sub_size * 2 / 5;
 
-        fill_rect(c, sx - 10 * sub_scale, sub_y + sub_scale, 4 * sub_scale,
-                  4 * sub_scale, COL_GREEN);
-        draw_text(c, sx, sub_y, sub_scale, COL_CYAN, SUBTITLE);
+        fill_rect(c, sx - sub_size, sub_y + sub_size / 10, led, led, COL_GREEN);
+        draw_line(c, sx, sub_y, sub_size, COL_CYAN, SUBTITLE);
     }
 
     /* Blinking cursor under the status row. */
     blink = (int)((frame / 30) % 2);
     if (blink) {
-        int cw = 4 * sub_scale;
-        fill_rect(c, (c->width - cw) / 2, sub_y + 9 * sub_scale, cw, 2 * sub_scale,
-                  COL_CYAN);
+        int cw = sub_size * 2 / 5;
+
+        fill_rect(c, (c->width - cw) / 2, sub_y + sub_size * 9 / 10, cw,
+                  sub_size / 5 > 0 ? sub_size / 5 : 1, COL_CYAN);
     }
 
     /* Footer */
-    foot_y = c->height - margin - GLYPH_H * small;
-    draw_text(c, margin, foot_y, small, COL_DIM, FOOTER_LEFT);
+    foot_y = c->height - margin - FONT_UNIT * small;
+    draw_line(c, margin, foot_y, header_size, COL_DIM, FOOTER_LEFT);
     {
-        int w = text_width(FOOTER_RIGHT, small);
-        draw_text(c, c->width - margin - w, foot_y, small, COL_DIM, FOOTER_RIGHT);
+        int w = line_width(header_size, FOOTER_RIGHT);
+
+        draw_line(c, c->width - margin - w, foot_y, header_size, COL_DIM,
+                  FOOTER_RIGHT);
     }
 }
 
@@ -507,6 +564,10 @@ int main(void)
     int freetype_ok = (fb_freetype_test(
     "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf"
 ) == 0);
+
+    /* Every screen goes through the FreeType path when the face loaded; the
+     * bitmap font is only the fallback. */
+    g_font_ready = freetype_ok;
     credits_start = sysGetSystemTime();
 
     ioPadInit(PAD_PORTS);

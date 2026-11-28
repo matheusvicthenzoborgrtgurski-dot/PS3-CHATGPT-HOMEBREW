@@ -33,6 +33,49 @@ static gcmContextData *g_ctx;
 static void *g_host;
 static fbBuffer g_buffers[FB_MAX_BUFFERS];
 
+/* Decode one UTF-8 sequence and advance *sp past it. Returns the code point,
+ * or -1 for a malformed/truncated sequence (the caller skips it). */
+static int ft_decode_utf8(const char **sp)
+{
+    const unsigned char *s = (const unsigned char *)*sp;
+    int cp;
+
+    if (s[0] < 0x80) {
+        *sp += 1;
+        return s[0];
+    }
+    if ((s[0] & 0xE0) == 0xC0) {
+        if (s[1] == 0) {
+            *sp += 1;
+            return -1;
+        }
+        cp = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+        *sp += 2;
+        return cp;
+    }
+    if ((s[0] & 0xF0) == 0xE0) {
+        if (s[1] == 0 || s[2] == 0) {
+            *sp += 1;
+            return -1;
+        }
+        cp = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+        *sp += 3;
+        return cp;
+    }
+    if ((s[0] & 0xF8) == 0xF0) {
+        if (s[1] == 0 || s[2] == 0 || s[3] == 0) {
+            *sp += 1;
+            return -1;
+        }
+        cp = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) |
+             ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+        *sp += 4;
+        return cp;
+    }
+    *sp += 1;
+    return -1;
+}
+
 /* Initialize and keep the FreeType font loaded. */
 int fb_freetype_test(const char *font_path)
 {
@@ -82,7 +125,7 @@ int fb_freetype_draw_text(
     FT_GlyphSlot glyph;
     int cursor_x;
     int baseline;
-    int i;
+    const char *p;
 
     if (pixels == NULL || text == NULL ||
         g_ft_face == NULL || width <= 0 ||
@@ -95,14 +138,19 @@ int fb_freetype_draw_text(
     glyph = g_ft_face->glyph;
     cursor_x = x;
     baseline = y + (int)(g_ft_face->size->metrics.ascender >> 6);
+    p = text;
 
-    for (i = 0; text[i] != '\0'; i++)
+    while (*p != '\0')
     {
-        unsigned char ch = (unsigned char)text[i];
+        int codepoint = ft_decode_utf8(&p);
         FT_Bitmap *bitmap;
         int row, col;
 
-        if (FT_Load_Char(g_ft_face, ch, FT_LOAD_RENDER) != 0)
+        if (codepoint < 0)
+            continue;
+        /* Load by code point, not by byte: the screen text contains UTF-8
+         * (e.g. the em dash), which would otherwise render as garbage. */
+        if (FT_Load_Char(g_ft_face, (FT_ULong)codepoint, FT_LOAD_RENDER) != 0)
             continue;
 
         bitmap = &glyph->bitmap;
@@ -169,7 +217,7 @@ int fb_freetype_draw_text(
 int fb_freetype_text_width(int pixel_size, const char *text)
 {
     int width = 0;
-    int i;
+    const char *p;
 
     if (g_ft_face == NULL || text == NULL || pixel_size <= 0)
         return -1;
@@ -177,13 +225,14 @@ int fb_freetype_text_width(int pixel_size, const char *text)
     if (FT_Set_Pixel_Sizes(g_ft_face, 0, pixel_size) != 0)
         return -1;
 
-    for (i = 0; text[i] != '\0'; i++)
+    p = text;
+    while (*p != '\0')
     {
-        if (FT_Load_Char(
-                g_ft_face,
-                (unsigned char)text[i],
-                FT_LOAD_DEFAULT
-            ) != 0)
+        int codepoint = ft_decode_utf8(&p);
+
+        if (codepoint < 0)
+            continue;
+        if (FT_Load_Char(g_ft_face, (FT_ULong)codepoint, FT_LOAD_DEFAULT) != 0)
             continue;
 
         width += (int)(g_ft_face->glyph->advance.x >> 6);
