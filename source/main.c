@@ -2866,6 +2866,7 @@ int main(void)
     int mouse_x;
     int mouse_y;
     int mouse_visible;
+    int keyboard_activity = 0;
 
         sysUtilCheckCallback();
 
@@ -2980,6 +2981,16 @@ int main(void)
                 }
             }
 
+            if (events[i].type == EV_TEXT ||
+                events[i].type == EV_BACKSPACE ||
+                events[i].type == EV_DELETE ||
+                events[i].type == EV_LEFT ||
+                events[i].type == EV_RIGHT ||
+                events[i].type == EV_HOME ||
+                events[i].type == EV_END ||
+                events[i].type == EV_NEWLINE)
+                keyboard_activity = 1;
+
             if (events[i].type != EV_NONE) {
                 dirty = rect_union(dirty,
                                    dirty_for_event(&app, &events[i], &layout,
@@ -3023,9 +3034,16 @@ int main(void)
         mouse_visible = input_mouse_connected();
         mouse_x = input_mouse_x();
         mouse_y = input_mouse_y();
-        if (input_mouse_take_moved() ||
-            mouse_visible != last_mouse_visible ||
-            mouse_x != last_mouse_x || mouse_y != last_mouse_y) {
+        /*
+         * Keep cursor repaint separate from active text editing. Combining
+         * the input field with a distant cursor can create a huge dirty rect.
+         * Leave the movement flag pending and repaint the latest cursor
+         * position on the next loop without keyboard activity.
+         */
+        if (!keyboard_activity &&
+            (input_mouse_take_moved() ||
+             mouse_visible != last_mouse_visible ||
+             mouse_x != last_mouse_x || mouse_y != last_mouse_y)) {
             if (last_mouse_visible)
                 dirty = rect_union(dirty,
                                    region_mouse_cursor(last_mouse_x,
