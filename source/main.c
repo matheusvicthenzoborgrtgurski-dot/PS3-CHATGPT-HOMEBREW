@@ -628,8 +628,17 @@ else
         sysUtilCheckCallback();
         poll_pad();
 
-        if (!g_running)
-            break;
+if (!g_running)
+    break;
+
+if (g_circle_back_pending) {
+    g_circle_back_pending = 0;
+
+    if (g_screen != 0) {
+        g_screen = 0;
+        g_selected_item = 0;
+    }
+}
 
 fb_wait();
 
