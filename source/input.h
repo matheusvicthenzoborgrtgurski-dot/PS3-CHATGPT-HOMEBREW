@@ -38,9 +38,13 @@ typedef struct {
     u32 codepoint;
 } InputEvent;
 
-/* Initialise the pad and keyboard libraries. Never fails hard: a missing
- * device simply reports as disconnected and the other one keeps working. */
+/* Initialise the pad library. Never fails hard: a missing pad simply reports
+ * as disconnected. */
 void input_init(void);
+
+/* Initialise the USB keyboard library. Called after the first frame is on
+ * screen, so a keyboard problem can never stop the application from starting. */
+void input_init_keyboard(void);
 
 /* Release both libraries. */
 void input_shutdown(void);

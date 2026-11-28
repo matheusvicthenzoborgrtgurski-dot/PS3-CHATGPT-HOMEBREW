@@ -15,6 +15,7 @@
  * translated here. No keyboard is simulated: when none is plugged in,
  * input_keyboard_connected() reports 0 and no key events are produced.
  */
+#include <stdio.h>
 #include <string.h>
 
 #include <lv2/systime.h>
@@ -315,25 +316,56 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
 
 void input_init(void)
 {
-    u32 port;
-
     memset(g_pad_latch, 0, sizeof(g_pad_latch));
     g_circle_active = 0;
     g_circle_percent = 0;
     g_circle_start = 0;
     g_quit = 0;
     g_events_dropped = 0;
+    g_keyboard_connected = 0;
 
+    g_kb_ready = 0;
     g_pad_ready = (ioPadInit(PAD_PORTS) == 0);
-    g_kb_ready = (ioKbInit(MAX_KB_PORT_NUM) == 0);
 
-    if (g_kb_ready) {
-        for (port = 0; port < KB_PORTS; port++) {
-            (void)ioKbSetReadMode(port, KB_RMODE_INPUTCHAR);
-            (void)ioKbSetCodeType(port, KB_CODETYPE_ASCII);
-            (void)ioKbClearBuf(port);
+    printf("input: ioPadInit -> %s\n", g_pad_ready ? "ok" : "failed");
+    fflush(stdout);
+}
+
+void input_init_keyboard(void)
+{
+    u32 port;
+    s32 rc;
+
+    /* The keyboard is optional. Any failure here disables typing only; the
+     * application keeps running with the controller. */
+    rc = ioKbInit(MAX_KB_PORT_NUM);
+    g_kb_ready = (rc == 0);
+
+    printf("input: ioKbInit -> %s (rc=0x%08x)\n",
+           g_kb_ready ? "ok" : "unavailable", (unsigned)rc);
+
+    if (!g_kb_ready) {
+        fflush(stdout);
+        return;
+    }
+
+    for (port = 0; port < KB_PORTS; port++) {
+        s32 mode = ioKbSetReadMode(port, KB_RMODE_INPUTCHAR);
+        s32 type = ioKbSetCodeType(port, KB_CODETYPE_ASCII);
+
+        (void)ioKbClearBuf(port);
+
+        if (mode != 0 || type != 0) {
+            /* Expected for ports without a keyboard attached. */
+            printf("input: keyboard port %u not configured "
+                   "(mode=0x%08x type=0x%08x)\n",
+                   (unsigned)port, (unsigned)mode, (unsigned)type);
         }
     }
+
+    printf("input: keyboard ready (%d attached)\n",
+           g_keyboard_connected);
+    fflush(stdout);
 }
 
 void input_shutdown(void)

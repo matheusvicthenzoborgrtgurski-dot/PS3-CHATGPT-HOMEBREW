@@ -104,6 +104,36 @@ Marcadores como a porcentagem do Círculo são atualizados pelo relógio do sist
 (`sysGetSystemTime`), sem bloquear a leitura do controle: o laço dorme 8 ms
 quando não há nada a fazer.
 
+## Diagnóstico de inicialização
+
+Cada etapa da inicialização imprime uma linha no `stdout` (visível pela saída do
+HEN/TTY), antes e depois da chamada:
+
+```
+PS3 CHATGPT: boot: fb_init
+PS3 CHATGPT: fb_init rc=0 (1280x720)
+PS3 CHATGPT: boot: framebuffer ready
+PS3 CHATGPT: freetype rc=0 (Inter loaded)
+PS3 CHATGPT: boot: layout ready
+PS3 CHATGPT: boot: state ready
+PS3 CHATGPT: sysutil callback rc=0 (slot=0)
+input: ioPadInit -> ok
+PS3 CHATGPT: boot: pad ready
+PS3 CHATGPT: boot: first frame presented
+input: ioKbInit -> ok (rc=0x00000000)
+input: keyboard ready (0 attached)
+PS3 CHATGPT: boot: keyboard step complete
+```
+
+O teclado é inicializado **depois** do primeiro quadro já estar na tela: sem
+teclado (ou com falha na biblioteca) o aplicativo continua funcionando pelo
+controle, e o rodapé mostra `TECLADO USB AUSENTE`.
+
+A memória da interface fica em `.bss`/estática, não na pilha. Medição com
+`-fstack-usage` do `ppu-gcc`: quadro de `main()` de **384 bytes** na Fase 0,
+**147 008 bytes** na primeira versão da Fase 1 (acima da pilha padrão do processo,
+o que derrubava o aplicativo na abertura) e **560 bytes** agora.
+
 ## Toolchain fixado
 
 A compilação usa **exatamente** o release pré-compilado do SDK oficial:

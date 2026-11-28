@@ -1609,7 +1609,9 @@ static void draw_credits(Canvas *c, const Layout *l, unsigned frame,
     if (scale < 2)
         scale = 2;
 
-    size = l->text_body * scale;
+    /* Same pixel sizes the first phase used: one bitmap scale step == one
+     * FONT_UNIT of Inter, so the credits keep their proven proportions. */
+    size = FONT_UNIT * scale;
     title_size = c->height / 20;
 
     fill_background(c);
@@ -1944,6 +1946,14 @@ static void apply_preview_hooks(AppState *app, int *hold_credits)
     }
 }
 
+/* Every startup step is logged before and after the call, so a failure on
+ * hardware leaves a trace of the last step that ran. */
+static void boot_log(const char *step)
+{
+    printf("PS3 CHATGPT: %s\n", step);
+    fflush(stdout);
+}
+
 int main(void)
 {
     u16 width = 0, height = 0;
@@ -1955,30 +1965,48 @@ int main(void)
     int last_circle = -1;
     int last_kb = -1;
     int last_pad = -1;
-    AppState app;
+    int rc;
+    /* Static, not automatic: the message history is ~145 KB and the PPU thread
+     * stack is small. Keeping it in .bss leaves main() with a frame of a few
+     * hundred bytes, like the first phase that booted on hardware. */
+    static AppState app;
     Layout layout;
 
-    if (fb_init(&width, &height) != 0) {
-        printf("PS3 CHATGPT: framebuffer init failed\n");
+    boot_log("boot: fb_init");
+    rc = fb_init(&width, &height);
+    printf("PS3 CHATGPT: fb_init rc=%d (%ux%u)\n", rc, width, height);
+    fflush(stdout);
+    if (rc != 0) {
+        printf("PS3 CHATGPT: framebuffer init failed, exiting\n");
+        fflush(stdout);
         return 1;
     }
 
-    printf("PS3 CHATGPT - SYSTEM ONLINE (%ux%u)\n", width, height);
+    boot_log("boot: framebuffer ready");
 
-    g_freetype_ok = (fb_freetype_test(
-        "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf") == 0);
+    rc = fb_freetype_test(
+        "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf");
+    g_freetype_ok = (rc == 0);
     g_font_ready = g_freetype_ok;
+    printf("PS3 CHATGPT: freetype rc=%d (%s)\n", rc,
+           g_freetype_ok ? "Inter loaded" : "bitmap fallback");
+    fflush(stdout);
 
     compute_layout(&layout, (int)width, (int)height);
     g_layout_gen = (int)width * 4096 + (int)height;
+    boot_log("boot: layout ready");
 
     app_init(&app);
     apply_preview_hooks(&app, &hold_credits);
+    boot_log("boot: state ready");
+
+    rc = register_sysutil_callback();
+    printf("PS3 CHATGPT: sysutil callback rc=%d (slot=%d)\n", rc,
+           (int)g_sysutil_slot);
+    fflush(stdout);
 
     input_init();
-    if (register_sysutil_callback() != 0)
-        printf("PS3 CHATGPT: sysutil callback unavailable, "
-               "XMB quit will not be handled\n");
+    boot_log("boot: pad ready");
 
     credits_start = (u64)sysGetSystemTime();
 
@@ -1993,6 +2021,12 @@ int main(void)
     }
     fb_present(0);
     current = 1;
+    boot_log("boot: first frame presented");
+
+    /* The keyboard comes up only after the UI is on screen, and never aborts
+     * startup: without a keyboard the application stays usable with the pad. */
+    input_init_keyboard();
+    boot_log("boot: keyboard step complete");
 
     while (!input_quit_requested()) {
         Canvas canvas = { fb_buffer_ptr(current), (int)width, (int)height };
@@ -2059,9 +2093,15 @@ int main(void)
     if (g_sysutil_slot >= 0)
         sysUtilUnregisterCallback(g_sysutil_slot);
 
+    printf("PS3 CHATGPT: exit requested (circle %d%%, keyboard %s)\n",
+           input_circle_percent(),
+           input_keyboard_connected() ? "connected" : "absent");
+    fflush(stdout);
+
     input_shutdown();
     fb_shutdown();
 
     printf("PS3 CHATGPT: exiting\n");
+    fflush(stdout);
     return 0;
 }
