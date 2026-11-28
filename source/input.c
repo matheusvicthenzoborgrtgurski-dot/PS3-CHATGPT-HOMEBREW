@@ -18,7 +18,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <lv2/systime.h>
 
 #include <ppu-types.h>
 #include <io/pad.h>
@@ -30,7 +29,6 @@
 #define PAD_PORTS      7
 #define KB_PORTS       MAX_KB_PORT_NUM
 #define MOUSE_PORTS    1
-#define CIRCLE_HOLD_US 5000000ULL   /* 5 seconds */
 
 /* Latch bits for the controller buttons that matter to the UI. */
 #define LB_UP       (1u << 0)
@@ -61,10 +59,6 @@ static u8 g_mouse_buttons_previous;
 
 static unsigned g_pad_latch[PAD_PORTS];
 
-static int g_circle_active;
-static int g_circle_percent;
-static int g_circle_progress;
-static u64 g_circle_start;
 static int g_quit;
 
 static int g_events_dropped;
@@ -128,6 +122,7 @@ static void pad_transitions(unsigned previous, unsigned current,
     if (pressed & LB_DOWN)     push_event(events, count, max, EV_DOWN);
     if (pressed & LB_LEFT)     push_event(events, count, max, EV_LEFT);
     if (pressed & LB_RIGHT)    push_event(events, count, max, EV_RIGHT);
+    if (pressed & LB_CIRCLE)   input_request_quit();
     if (pressed & LB_CROSS)    push_event(events, count, max, EV_CONFIRM);
     if (pressed & LB_SQUARE)   push_event(events, count, max, EV_SQUARE);
     if (pressed & LB_TRIANGLE) push_event(events, count, max, EV_TRIANGLE);
@@ -142,9 +137,6 @@ static void poll_pad(InputEvent *events, int *count, int max)
     padInfo info;
     padData data;
     unsigned i;
-    unsigned any_circle = 0;
-    u64 now;
-
     if (!g_pad_ready)
         return;
 
@@ -153,72 +145,24 @@ static void poll_pad(InputEvent *events, int *count, int max)
         return;
 
     g_pad_connected = 0;
-
     for (i = 0; i < PAD_PORTS; i++) {
         unsigned current;
         unsigned previous;
-
         if (info.status[i] == 0)
             continue;
-
         g_pad_connected = 1;
-
         memset(&data, 0, sizeof(data));
-        if (ioPadGetData(i, &data) != 0)
+        if (ioPadGetData(i, &data) != 0 || data.len <= 0)
             continue;
-
-        /* len == 0 means "no new report", not "all buttons released". */
-        if (data.len <= 0) {
-            if (g_pad_latch[i] & LB_CIRCLE)
-                any_circle = 1;
-            continue;
-        }
-
         current = pad_bits(&data);
         previous = g_pad_latch[i];
         g_pad_latch[i] = current;
-
         pad_transitions(previous, current, events, count, max);
-
-        if (current & LB_CIRCLE)
-            any_circle = 1;
-    }
-
-    /* Circle is the only way out: it must be held, not tapped. */
-    now = (u64)sysGetSystemTime();
-
-    if (any_circle) {
-        if (!g_circle_active) {
-            g_circle_active = 1;
-            g_circle_start = now;
-            g_circle_percent = 0;
-            g_circle_progress = 0;
-        }
-
-        if (now > g_circle_start) {
-            u64 held = now - g_circle_start;
-            u64 progress = held * 1000ULL / CIRCLE_HOLD_US;
-
-            g_circle_progress = progress > 1000 ? 1000 : (int)progress;
-            g_circle_percent = g_circle_progress / 10;
-
-            if (held >= CIRCLE_HOLD_US)
-                g_quit = 1;
-        }
-    } else if (g_circle_active) {
-        g_circle_active = 0;
-
-        /* A short press cancels only after it actually started. */
-        if (g_circle_percent < 100)
-            push_event(events, count, max, EV_CANCEL);
-
-        g_circle_percent = 0;
-        g_circle_progress = 0;
     }
 }
 
 /* Translate a raw keyboard code (KB_RAWDAT flag stripped) into an event. */
-static void kb_raw_code(u16 raw, int shift, int alt, InputEvent *events,
+static void kb_raw_code(u16 raw, int shift, InputEvent *events,
                         int *count, int max)
 {
     switch (raw) {
@@ -262,11 +206,6 @@ static void kb_raw_code(u16 raw, int shift, int alt, InputEvent *events,
     case KB_RAWKEY_END:
         push_event(events, count, max, EV_END);
         break;
-    case KB_RAWKEY_F4:
-        /* Alt+F4 asks for the same clean shutdown as the XMB quit request. */
-        if (alt)
-            input_request_quit();
-        break;
     default:
         break;
     }
@@ -294,7 +233,6 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
         KbData data;
         u32 keys;
         int shift;
-        int alt;
         s32 k;
 
         if (info.status[port] == 0)
@@ -310,7 +248,6 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
         /* CELL_KB_MKEY_L_SHIFT / R_SHIFT and L_ALT / R_ALT. */
         keys = data.mkey._KbMkeyU.mkeys;
         shift = (keys & (0x02u | 0x20u)) != 0;
-        alt = (keys & (0x04u | 0x40u)) != 0;
 
         for (k = 0; k < data.nb_keycode && k < MAX_KEYCODES; k++) {
             u16 code = data.keycode[k];
@@ -320,7 +257,7 @@ static void poll_keyboard(InputEvent *events, int *count, int max)
                 continue;
 
             if (code & KB_RAWDAT) {
-                kb_raw_code((u16)(code & ~KB_RAWDAT), shift, alt, events,
+                kb_raw_code((u16)(code & ~KB_RAWDAT), shift, events,
                             count, max);
                 continue;
             }
@@ -455,10 +392,6 @@ static void poll_mouse(InputEvent *events, int *count, int max)
 void input_init(void)
 {
     memset(g_pad_latch, 0, sizeof(g_pad_latch));
-    g_circle_active = 0;
-    g_circle_percent = 0;
-    g_circle_progress = 0;
-    g_circle_start = 0;
     g_quit = 0;
     g_events_dropped = 0;
     g_keyboard_connected = 0;
@@ -552,12 +485,12 @@ int input_poll(InputEvent *events, int max)
 
 int input_circle_percent(void)
 {
-    return g_circle_percent;
+    return 0;
 }
 
 int input_circle_progress(void)
 {
-    return g_circle_progress;
+    return 0;
 }
 
 int input_quit_requested(void)
