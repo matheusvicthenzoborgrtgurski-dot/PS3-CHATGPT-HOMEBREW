@@ -35,8 +35,7 @@
 #define COL_GREEN     0x007BFFB0u
 #define COL_AMBER     0x00D69AFFu
 #define COL_PANEL     0x00241638u
-/* Number of controller ports initialised with ioPadInit(); padInfo/
- * padData arrays are MAX_PADS (127) entries wide. */
+
 #define PAD_PORTS     7
 
 /* Controller navigation and Circle hold-to-exit */
@@ -44,9 +43,11 @@ static int g_circle_was_pressed = 0;
 static int g_circle_back_pending = 0;
 static u64 g_circle_press_start = 0;
 static int g_exit_countdown = 0;
+
 /* Interface navigation */
-static int g_screen = 0;       /* 0 = chat, 1 = menu */
+static int g_screen = 0;
 static int g_selected_item = 0;
+
 /* Previous controller state */
 static int g_prev_up = 0;
 static int g_prev_down = 0;
@@ -54,11 +55,16 @@ static int g_prev_left = 0;
 static int g_prev_right = 0;
 static int g_prev_x = 0;
 
+static volatile int g_running = 1;
+static s32 g_sysutil_slot = -1;
+static int g_font_ready = 0;
+
 typedef struct {
     u32 *pixels;
     int width;
     int height;
 } Canvas;
+
 #define FONT_UNIT 10
 
 static void draw_line(Canvas *c, int x, int y, int size,
@@ -66,67 +72,70 @@ static void draw_line(Canvas *c, int x, int y, int size,
 
 static void draw_line_centered(Canvas *c, int y, int size,
                                u32 color, const char *s);
+
 /* ------------------------------------------------------------------------- */
-/* 5x7 bitmap font: one byte per row, bits 4..0 from left to right           */
+/* 5x7 bitmap font                                                           */
 /* ------------------------------------------------------------------------- */
-static const char FONT_INDEX[] = " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.:/!?";
+static const char FONT_INDEX[] =
+    " 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-.:/!?";
 
 static const unsigned char FONT_GLYPHS[][7] = {
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, /* space */
-    {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E}, /* 0 */
-    {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}, /* 1 */
-    {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}, /* 2 */
-    {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E}, /* 3 */
-    {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}, /* 4 */
-    {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E}, /* 5 */
-    {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E}, /* 6 */
-    {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}, /* 7 */
-    {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}, /* 8 */
-    {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C}, /* 9 */
-    {0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}, /* A */
-    {0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E}, /* B */
-    {0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E}, /* C */
-    {0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E}, /* D */
-    {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F}, /* E */
-    {0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10}, /* F */
-    {0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F}, /* G */
-    {0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11}, /* H */
-    {0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E}, /* I */
-    {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C}, /* J */
-    {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}, /* K */
-    {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F}, /* L */
-    {0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11}, /* M */
-    {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}, /* N */
-    {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}, /* O */
-    {0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10}, /* P */
-    {0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D}, /* Q */
-    {0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11}, /* R */
-    {0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E}, /* S */
-    {0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}, /* T */
-    {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}, /* U */
-    {0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04}, /* V */
-    {0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11}, /* W */
-    {0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11}, /* X */
-    {0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04}, /* Y */
-    {0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F}, /* Z */
-    {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00}, /* - */
-    {0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C}, /* . */
-    {0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00}, /* : */
-    {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}, /* / */
-    {0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04}, /* ! */
-    {0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04}, /* ? */
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+    {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E},
+    {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
+    {0x0E,0x11,0x01,0x02,0x04,0x08,0x1F},
+    {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E},
+    {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02},
+    {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E},
+    {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E},
+    {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
+    {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E},
+    {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C},
+    {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11},
+    {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E},
+    {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E},
+    {0x1E,0x11,0x11,0x11,0x11,0x11,0x1E},
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F},
+    {0x1F,0x10,0x10,0x1E,0x10,0x10,0x10},
+    {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F},
+    {0x11,0x11,0x11,0x1F,0x11,0x11,0x11},
+    {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E},
+    {0x07,0x02,0x02,0x02,0x02,0x12,0x0C},
+    {0x11,0x12,0x14,0x18,0x14,0x12,0x11},
+    {0x10,0x10,0x10,0x10,0x10,0x10,0x1F},
+    {0x11,0x1B,0x15,0x15,0x11,0x11,0x11},
+    {0x11,0x19,0x15,0x13,0x11,0x11,0x11},
+    {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E},
+    {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10},
+    {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D},
+    {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11},
+    {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E},
+    {0x1F,0x04,0x04,0x04,0x04,0x04,0x04},
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x0E},
+    {0x11,0x11,0x11,0x11,0x11,0x0A,0x04},
+    {0x11,0x11,0x11,0x15,0x15,0x1B,0x11},
+    {0x11,0x11,0x0A,0x04,0x0A,0x11,0x11},
+    {0x11,0x11,0x0A,0x04,0x04,0x04,0x04},
+    {0x1F,0x01,0x02,0x04,0x08,0x10,0x1F},
+    {0x00,0x00,0x00,0x1F,0x00,0x00,0x00},
+    {0x00,0x00,0x00,0x00,0x00,0x0C,0x0C},
+    {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00},
+    {0x01,0x01,0x02,0x04,0x08,0x10,0x10},
+    {0x04,0x04,0x04,0x04,0x04,0x00,0x04},
+    {0x0E,0x11,0x01,0x02,0x04,0x00,0x04}
 };
 
 #define GLYPH_W 5
 #define GLYPH_H 7
-#define GLYPH_ADV 6 /* 5 columns + 1 space */
+#define GLYPH_ADV 6
 
 /* ------------------------------------------------------------------------- */
 /* Drawing primitives                                                        */
 /* ------------------------------------------------------------------------- */
 static inline void put_pixel(Canvas *c, int x, int y, u32 color)
 {
-    if ((unsigned)x < (unsigned)c->width && (unsigned)y < (unsigned)c->height)
+    if ((unsigned)x < (unsigned)c->width &&
+        (unsigned)y < (unsigned)c->height)
         c->pixels[y * c->width + x] = color;
 }
 
@@ -137,159 +146,40 @@ static void fill_rect(Canvas *c, int x, int y, int w, int h, u32 color)
     for (iy = y; iy < y + h; iy++) {
         if ((unsigned)iy >= (unsigned)c->height)
             continue;
+
         for (ix = x; ix < x + w; ix++) {
             if ((unsigned)ix >= (unsigned)c->width)
                 continue;
+
             c->pixels[iy * c->width + ix] = color;
         }
     }
 }
+
 static void draw_panel(Canvas *c, int x, int y, int w, int h,
                        u32 border_color, u32 fill_color)
 {
     fill_rect(c, x, y, w, h, border_color);
 
-    if (w > 4 && h > 4) {
+    if (w > 4 && h > 4)
         fill_rect(c, x + 2, y + 2, w - 4, h - 4, fill_color);
-    }
 }
-static void draw_sidebar(Canvas *c)
-{
-    int margin = c->width / 50;
-    int sidebar_w = c->width / 4;
-    int small = c->height / 360;
-    int text_size;
 
-    if (margin < 10)
-        margin = 10;
-
-    if (small < 1)
-        small = 1;
-
-    text_size = FONT_UNIT * small;
-
-    /* Sidebar background */
-    fill_rect(c, 0, 0, sidebar_w, c->height, 0x000B0B18u);
-
-    /* New Chat button */
-    draw_panel(c, margin, c->height / 7,
-               sidebar_w - margin * 2, c->height / 14,
-               COL_GLOW, COL_PANEL);
-
-    draw_line(c, margin * 2, c->height / 7 + c->height / 45,
-              text_size, COL_WHITE, "NEW CHAT");
-
-    /* Recent conversations */
-    draw_line(c, margin * 2, c->height / 3,
-              text_size, COL_CYAN, "RECENT");
-
-    draw_line(c, margin * 2, c->height * 37 / 100,
-              text_size, COL_DIM, "NEW CONVERSATION");
-
-    /* Settings */
-    draw_line(c, margin * 2, c->height * 78 / 100,
-              text_size, COL_WHITE, "SETTINGS");
-
-    draw_line(c, margin * 2, c->height * 84 / 100,
-              text_size, COL_DIM, "HELP & UPDATES");
-}
-static void draw_chat_area(Canvas *c, unsigned frame)
-{
-    int sidebar_w = c->width / 4;
-    int margin = c->width / 40;
-    int x = sidebar_w + margin;
-    int area_w = c->width - x - margin;
-    int small = c->height / 360;
-    int text_size;
-    int panel_y;
-    int input_y;
-
-    if (small < 1)
-        small = 1;
-
-    text_size = FONT_UNIT * small;
-
-    /* Main chat background */
-    draw_panel(c, x, margin, area_w,
-               c->height - margin * 2,
-               COL_PANEL, COL_BG_B);
-
-    /* Header */
-    draw_line(c, x + margin, margin * 2,
-              text_size, COL_WHITE, "PS3 CHATGPT");
-
-    draw_line(c, x + margin, margin * 2 + text_size * 2,
-              text_size / 2 + 1, COL_GREEN, "AI ASSISTANT READY");
-
-    /* Welcome section */
-    panel_y = c->height / 4;
-
-    draw_line_centered(c, panel_y, text_size * 2,
-                       COL_WHITE, "WELCOME TO PS3 CHATGPT");
-
-    draw_line_centered(c, panel_y + text_size * 3,
-                       text_size, COL_DIM,
-                       "YOUR AI CONVERSATION SPACE");
-
-    /* Suggestion cards */
-    {
-        int gap = margin / 2;
-        int card_w = (area_w - margin * 2 - gap * 2) / 3;
-        int card_y = c->height / 2;
-        int card_h = c->height / 7;
-        int i;
-
-        for (i = 0; i < 3; i++) {
-            int card_x = x + margin + i * (card_w + gap);
-
-            draw_panel(c, card_x, card_y, card_w, card_h,
-                       COL_GLOW, COL_PANEL);
-        }
-
-        draw_line(c, x + margin * 2, card_y + text_size,
-                  text_size, COL_CYAN, "EXPLAIN CODE");
-
-        draw_line(c, x + margin * 2 + card_w + gap,
-                  card_y + text_size, text_size,
-                  COL_CYAN, "PLAN A PROJECT");
-
-        draw_line(c, x + margin * 2 + (card_w + gap) * 2,
-                  card_y + text_size, text_size,
-                  COL_CYAN, "ASK ANYTHING");
-    }
-
-    /* Message input panel */
-    input_y = c->height - c->height / 5 - margin;
-
-    draw_panel(c, x + margin, input_y,
-               area_w - margin * 2, c->height / 7,
-               COL_GLOW, COL_PANEL);
-
-    draw_line(c, x + margin * 2,
-              input_y + text_size, text_size,
-              COL_DIM, "TYPE YOUR MESSAGE...");
-
-    draw_line(c, x + margin * 2,
-              input_y + c->height / 10, text_size,
-              COL_CYAN, "X: SELECT");
-
-    /* Animated cursor */
-    if ((frame / 30) % 2 == 0) {
-        fill_rect(c, x + margin * 2,
-                  input_y + text_size * 2,
-                  text_size / 2, 2, COL_CYAN);
-    }
-}
-/* A 5x7 glyph rendered as scale x scale blocks per font pixel. */
-static void draw_glyph(Canvas *c, int x, int y, int scale, u32 color, int glyph)
+/* ------------------------------------------------------------------------- */
+/* Bitmap font                                                               */
+/* ------------------------------------------------------------------------- */
+static void draw_glyph(Canvas *c, int x, int y, int scale,
+                       u32 color, int glyph)
 {
     int row, col;
 
     for (row = 0; row < GLYPH_H; row++) {
         unsigned char bits = FONT_GLYPHS[glyph][row];
+
         for (col = 0; col < GLYPH_W; col++) {
             if (bits & (0x10 >> col))
-                fill_rect(c, x + col * scale, y + row * scale, scale, scale, color);
+                fill_rect(c, x + col * scale, y + row * scale,
+                          scale, scale, color);
         }
     }
 }
@@ -298,8 +188,6 @@ static int glyph_for_char(int cp)
 {
     const char *p;
 
-    /* Only printable ASCII is in the font; anything else (including the em
-     * dash, handled separately) is drawn as a blank. */
     if (cp < 0x20 || cp > 0x7E)
         return 0;
 
@@ -307,15 +195,15 @@ static int glyph_for_char(int cp)
         cp = cp - 'a' + 'A';
 
     p = strchr(FONT_INDEX, (char)cp);
+
     if (p == NULL)
-        return 0; /* space */
+        return 0;
+
     return (int)(p - FONT_INDEX);
 }
 
 #define CODEPOINT_EM_DASH 0x2014
 
-/* Decode one UTF-8 sequence and advance the cursor past it. Unknown or
- * malformed sequences return -1. */
 static int decode_char(const char **sp)
 {
     const unsigned char *s = (const unsigned char *)*sp;
@@ -325,47 +213,49 @@ static int decode_char(const char **sp)
         *sp += 1;
         return s[0];
     }
+
     if ((s[0] & 0xE0) == 0xC0) {
         *sp += (s[1] != 0) ? 2 : 1;
         return -1;
     }
+
     if ((s[0] & 0xF0) == 0xE0) {
         if (s[1] == 0 || s[2] == 0) {
             *sp += 1;
             return -1;
         }
-        cp = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+
+        cp = ((s[0] & 0x0F) << 12) |
+             ((s[1] & 0x3F) << 6) |
+             (s[2] & 0x3F);
+
         *sp += 3;
         return cp;
     }
+
     *sp += 1;
     return -1;
 }
 
-/* Cell width in font units for a decoded character. */
 static int glyph_units(int cp)
 {
     return (cp == CODEPOINT_EM_DASH) ? GLYPH_ADV + 4 : GLYPH_ADV;
 }
 
-/*
- * Draw text and return the advance in pixels.
- *
- * The em dash of "PS3 CHATGPT - SYSTEM ONLINE" is drawn as a wider bar so it
- * reads as a dash rather than a hyphen; everything else goes through the
- * 5x7 bitmap font.
- */
-static int draw_text(Canvas *c, int x, int y, int scale, u32 color, const char *s)
+static int draw_text(Canvas *c, int x, int y, int scale,
+                     u32 color, const char *s)
 {
     int cx = x;
 
     while (*s != '\0') {
         int cp = decode_char(&s);
 
-        if (cp == CODEPOINT_EM_DASH)
-            fill_rect(c, cx, y + 3 * scale, (GLYPH_ADV + 3) * scale, scale, color);
-        else if (cp > 0)
+        if (cp == CODEPOINT_EM_DASH) {
+            fill_rect(c, cx, y + 3 * scale,
+                      (GLYPH_ADV + 3) * scale, scale, color);
+        } else if (cp > 0) {
             draw_glyph(c, cx, y, scale, color, glyph_for_char(cp));
+        }
 
         cx += glyph_units(cp) * scale;
     }
@@ -382,19 +272,13 @@ static int text_width(const char *s, int scale)
 
     if (units <= 0)
         return 0;
-    /* No trailing inter-glyph gap on the last character. */
+
     return (units - 1) * scale;
 }
 
 /* ------------------------------------------------------------------------- */
-/* UI text                                                                   */
+/* FreeType text                                                             */
 /* ------------------------------------------------------------------------- */
-/* FreeType pixel size used for one 5x7 bitmap scale step. The bitmap capitals
- * are 7 px tall and Inter's cap height is about 0.73 em, so ~10 px keeps the
- * text at the size the layout was designed for. */
-
-static int g_font_ready;
-
 static int bitmap_scale_for(int size)
 {
     int scale = size / FONT_UNIT;
@@ -402,8 +286,6 @@ static int bitmap_scale_for(int size)
     return scale < 1 ? 1 : scale;
 }
 
-/* Width of one line at the given pixel size, falling back to the bitmap font
- * when the FreeType face is not available. */
 static int line_width(int size, const char *s)
 {
     if (g_font_ready) {
@@ -416,57 +298,87 @@ static int line_width(int size, const char *s)
     return text_width(s, bitmap_scale_for(size));
 }
 
-/* Draw one line of text. Inter is used when it was loaded, so the glyphs are
- * antialiased; otherwise the bundled 5x7 bitmap font is used. */
-static void draw_line(Canvas *c, int x, int y, int size, u32 color, const char *s)
+static void draw_line(Canvas *c, int x, int y, int size,
+                      u32 color, const char *s)
 {
     if (g_font_ready) {
-        if (fb_freetype_draw_text(c->pixels, c->width, c->height, x, y, size,
-                                  color, s) > 0)
+        if (fb_freetype_draw_text(c->pixels, c->width, c->height,
+                                  x, y, size, color, s) > 0)
             return;
     }
 
     draw_text(c, x, y, bitmap_scale_for(size), color, s);
 }
 
-static void draw_line_centered(Canvas *c, int y, int size, u32 color,
-                               const char *s)
+static void draw_line_centered(Canvas *c, int y, int size,
+                               u32 color, const char *s)
 {
     int w = line_width(size, s);
 
     draw_line(c, (c->width - w) / 2, y, size, color, s);
 }
 
-static const char MAIN_LINE[] = "PS3 CHATGPT \xE2\x80\x94 SYSTEM ONLINE";
-
-/* Largest pixel size at which the main line still fits the screen width. The
- * glyph metrics are measured once: the video mode never changes after init. */
-static int main_line_size(int width)
+/* ------------------------------------------------------------------------- */
+/* Background and frame                                                      */
+/* ------------------------------------------------------------------------- */
+static void fill_background(Canvas *c)
 {
-    static int cached_width;
-    static int cached_size;
-    int limit = width * 88 / 100;
-    int size, best;
+    int y, x;
 
-    if (cached_size > 0 && cached_width == width)
-        return cached_size;
+    for (y = 0; y < c->height; y++) {
+        int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
+        int r = 4 + (t * 4) / 255;
+        int g = 7 + (t * 9) / 255;
+        int b = 11 + (t * 14) / 255;
 
-    best = FONT_UNIT;
-    for (size = FONT_UNIT; size <= 200; size += 2) {
-        int w = line_width(size, MAIN_LINE);
+        u32 color = ((u32)r << 16) |
+                    ((u32)g << 8) |
+                    (u32)b;
 
-        if (w <= 0 || w > limit)
-            break;
-        best = size;
+        u32 scan = (((u32)(r * 2 / 3)) << 16) |
+                   (((u32)(g * 2 / 3)) << 8) |
+                   (u32)(b * 2 / 3);
+
+        for (x = 0; x < c->width; x++)
+            c->pixels[y * c->width + x] =
+                (y % 3 == 0) ? scan : color;
     }
-
-    cached_width = width;
-    cached_size = best;
-    return best;
 }
 
-static void fill_background(Canvas *c);
-static void draw_frame(Canvas *c);
+static void draw_frame(Canvas *c)
+{
+    int margin = c->width / 40;
+    int len = c->width / 20;
+    int thick = c->height > 700 ? 2 : 1;
+
+    if (margin < 8)
+        margin = 8;
+
+    fill_rect(c, margin, margin, len, thick, COL_PANEL);
+    fill_rect(c, margin, margin, thick, len, COL_PANEL);
+
+    fill_rect(c, c->width - margin - len, margin,
+              len, thick, COL_PANEL);
+    fill_rect(c, c->width - margin - thick, margin,
+              thick, len, COL_PANEL);
+
+    fill_rect(c, margin, c->height - margin - thick,
+              len, thick, COL_PANEL);
+    fill_rect(c, margin, c->height - margin - len,
+              thick, len, COL_PANEL);
+
+    fill_rect(c, c->width - margin - len,
+              c->height - margin - thick,
+              len, thick, COL_PANEL);
+
+    fill_rect(c, c->width - margin - thick,
+              c->height - margin - len,
+              thick, len, COL_PANEL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Credits                                                                   */
+/* ------------------------------------------------------------------------- */
 static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
 {
     const char *title = "PS3 CHATGPT";
@@ -493,8 +405,6 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
 
     draw_line_centered(c, y, title_size, COL_CYAN, title);
 
-    /* Inter is taller than the bitmap caps, so the line steps are derived
-     * from the pixel size to keep the rows from touching. */
     y += title_size + size / 3;
     draw_line_centered(c, y, size, COL_WHITE, name);
 
@@ -514,6 +424,7 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
         const char *ft_status = freetype_ok
             ? "FREETYPE RUNTIME OK"
             : "FREETYPE TEST FAILED";
+
         u32 ft_color = freetype_ok ? COL_GREEN : COL_AMBER;
         int ft_size = FONT_UNIT * (scale > 2 ? 2 : scale);
 
@@ -527,46 +438,133 @@ static void draw_credits(Canvas *c, unsigned frame, int freetype_ok)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Screen                                                                    */
+/* Sidebar                                                                   */
 /* ------------------------------------------------------------------------- */
-static void fill_background(Canvas *c)
+static void draw_sidebar(Canvas *c)
 {
-    int y, x;
+    int margin = c->width / 50;
+    int sidebar_w = c->width / 4;
+    int small = c->height / 360;
+    int text_size;
 
-    for (y = 0; y < c->height; y++) {
-        int t = c->height > 1 ? (y * 255) / (c->height - 1) : 0;
-        int r = 4 + (t * 4) / 255;
-        int g = 7 + (t * 9) / 255;
-        int b = 11 + (t * 14) / 255;
-        u32 color = ((u32)r << 16) | ((u32)g << 8) | (u32)b;
-        u32 scan = (((u32)(r * 2 / 3)) << 16) | (((u32)(g * 2 / 3)) << 8) |
-                   (u32)(b * 2 / 3);
+    if (margin < 10)
+        margin = 10;
 
-        for (x = 0; x < c->width; x++)
-            c->pixels[y * c->width + x] = (y % 3 == 0) ? scan : color;
+    if (small < 1)
+        small = 1;
+
+    text_size = FONT_UNIT * small;
+
+    fill_rect(c, 0, 0, sidebar_w, c->height, 0x000B0B18u);
+
+    draw_panel(c, margin, c->height / 7,
+               sidebar_w - margin * 2, c->height / 14,
+               COL_GLOW, COL_PANEL);
+
+    draw_line(c, margin * 2, c->height / 7 + c->height / 45,
+              text_size, COL_WHITE, "NEW CHAT");
+
+    draw_line(c, margin * 2, c->height / 3,
+              text_size, COL_CYAN, "RECENT");
+
+    draw_line(c, margin * 2, c->height * 37 / 100,
+              text_size, COL_DIM, "NEW CONVERSATION");
+
+    draw_line(c, margin * 2, c->height * 78 / 100,
+              text_size, COL_WHITE, "SETTINGS");
+
+    draw_line(c, margin * 2, c->height * 84 / 100,
+              text_size, COL_DIM, "HELP & UPDATES");
+}
+
+/* ------------------------------------------------------------------------- */
+/* Chat area                                                                 */
+/* ------------------------------------------------------------------------- */
+static void draw_chat_area(Canvas *c, unsigned frame)
+{
+    int sidebar_w = c->width / 4;
+    int margin = c->width / 40;
+    int x = sidebar_w + margin;
+    int area_w = c->width - x - margin;
+    int small = c->height / 360;
+    int text_size;
+    int panel_y;
+    int input_y;
+
+    if (small < 1)
+        small = 1;
+
+    text_size = FONT_UNIT * small;
+
+    draw_panel(c, x, margin, area_w,
+               c->height - margin * 2,
+               COL_PANEL, COL_BG_B);
+
+    draw_line(c, x + margin, margin * 2,
+              text_size, COL_WHITE, "PS3 CHATGPT");
+
+    draw_line(c, x + margin, margin * 2 + text_size * 2,
+              text_size / 2 + 1, COL_GREEN, "AI ASSISTANT READY");
+
+    panel_y = c->height / 4;
+
+    draw_line_centered(c, panel_y, text_size * 2,
+                       COL_WHITE, "WELCOME TO PS3 CHATGPT");
+
+    draw_line_centered(c, panel_y + text_size * 3,
+                       text_size, COL_DIM,
+                       "YOUR AI CONVERSATION SPACE");
+
+    {
+        int gap = margin / 2;
+        int card_w = (area_w - margin * 2 - gap * 2) / 3;
+        int card_y = c->height / 2;
+        int card_h = c->height / 7;
+        int i;
+
+        for (i = 0; i < 3; i++) {
+            int card_x = x + margin + i * (card_w + gap);
+
+            draw_panel(c, card_x, card_y, card_w, card_h,
+                       COL_GLOW, COL_PANEL);
+        }
+
+        draw_line(c, x + margin * 2, card_y + text_size,
+                  text_size, COL_CYAN, "EXPLAIN CODE");
+
+        draw_line(c, x + margin * 2 + card_w + gap,
+                  card_y + text_size, text_size,
+                  COL_CYAN, "PLAN A PROJECT");
+
+        draw_line(c, x + margin * 2 + (card_w + gap) * 2,
+                  card_y + text_size, text_size,
+                  COL_CYAN, "ASK ANYTHING");
+    }
+
+    input_y = c->height - c->height / 5 - margin;
+
+    draw_panel(c, x + margin, input_y,
+               area_w - margin * 2, c->height / 7,
+               COL_GLOW, COL_PANEL);
+
+    draw_line(c, x + margin * 2,
+              input_y + text_size, text_size,
+              COL_DIM, "TYPE YOUR MESSAGE...");
+
+    draw_line(c, x + margin * 2,
+              input_y + c->height / 10, text_size,
+              COL_CYAN, "X: SELECT");
+
+    if ((frame / 30) % 2 == 0) {
+        fill_rect(c, x + margin * 2,
+                  input_y + text_size * 2,
+                  text_size / 2, 2, COL_CYAN);
     }
 }
 
-static void draw_frame(Canvas *c)
-{
-    int margin = c->width / 40;
-    int len = c->width / 20;
-    int thick = c->height > 700 ? 2 : 1;
-
-    if (margin < 8)
-        margin = 8;
-
-    /* Outer bracket frame: four corner ticks instead of a heavy border. */
-    fill_rect(c, margin, margin, len, thick, COL_PANEL);
-    fill_rect(c, margin, margin, thick, len, COL_PANEL);
-    fill_rect(c, c->width - margin - len, margin, len, thick, COL_PANEL);
-    fill_rect(c, c->width - margin - thick, margin, thick, len, COL_PANEL);
-    fill_rect(c, margin, c->height - margin - thick, len, thick, COL_PANEL);
-    fill_rect(c, margin, c->height - margin - len, thick, len, COL_PANEL);
-    fill_rect(c, c->width - margin - len, c->height - margin - thick, len, thick, COL_PANEL);
-    fill_rect(c, c->width - margin - thick, c->height - margin - len, thick, len, COL_PANEL);
-}
-
+/* ------------------------------------------------------------------------- */
+/* Main interface                                                            */
+/* ------------------------------------------------------------------------- */
 static void render(Canvas *c, unsigned frame)
 {
     fill_background(c);
@@ -604,12 +602,8 @@ static void render(Canvas *c, unsigned frame)
 }
 
 /* ------------------------------------------------------------------------- */
-/* Entry point                                                               */
+/* System utility callback                                                   */
 /* ------------------------------------------------------------------------- */
-static volatile int g_running = 1;
-
-static s32 g_sysutil_slot = -1;
-
 static void sysutil_callback(u64 status, u64 param, void *userdata)
 {
     (void)param;
@@ -619,8 +613,6 @@ static void sysutil_callback(u64 status, u64 param, void *userdata)
         g_running = 0;
 }
 
-/* Without a registered callback a quit request from the XMB is not handled
- * and the application keeps running. Try the available slots, then give up. */
 static int register_sysutil_callback(void)
 {
     s32 slot;
@@ -635,11 +627,15 @@ static int register_sysutil_callback(void)
     return -1;
 }
 
+/* ------------------------------------------------------------------------- */
+/* Controller input                                                          */
+/* ------------------------------------------------------------------------- */
 static void poll_pad(void)
 {
     padInfo info;
     padData data;
     unsigned i;
+
     int circle_pressed = 0;
     int up_pressed = 0;
     int down_pressed = 0;
@@ -664,10 +660,12 @@ static void poll_pad(void)
             left_pressed = data.BTN_LEFT ? 1 : 0;
             right_pressed = data.BTN_RIGHT ? 1 : 0;
             x_pressed = data.BTN_CROSS ? 1 : 0;
+
             break;
         }
     }
 
+    /* Circle hold-to-exit */
     if (circle_pressed) {
         if (!g_circle_was_pressed) {
             g_circle_press_start = sysGetSystemTime();
@@ -677,7 +675,8 @@ static void poll_pad(void)
         {
             u64 elapsed = sysGetSystemTime() - g_circle_press_start;
 
-            g_exit_countdown = (int)((elapsed * 100ULL) / 5000000ULL);
+            g_exit_countdown =
+                (int)((elapsed * 100ULL) / 5000000ULL);
 
             if (g_exit_countdown > 100)
                 g_exit_countdown = 100;
@@ -692,112 +691,9 @@ static void poll_pad(void)
         g_circle_was_pressed = 0;
         g_exit_countdown = 0;
     }
+
     /* Navigate only on the initial button press */
     if (up_pressed && !g_prev_up) {
         g_selected_item--;
-        if (g_selected_item < 0)
-            g_selected_item = 3;
-    }
 
-    if (down_pressed && !g_prev_down) {
-        g_selected_item++;
-        if (g_selected_item > 3)
-            g_selected_item = 0;
-    }
-
-    if (left_pressed && !g_prev_left)
-        g_selected_item = 0;
-
-    if (right_pressed && !g_prev_right)
-        g_selected_item = 3;
-
-    if (x_pressed && !g_prev_x)
-        g_screen = 1;
-
-    g_prev_up = up_pressed;
-    g_prev_down = down_pressed;
-    g_prev_left = left_pressed;
-    g_prev_right = right_pressed;
-    g_prev_x = x_pressed;
-}
-
-int main(void)
-{
-    u16 width = 0, height = 0;
-    unsigned frame = 0;
-    int current = 0;
-    u64 credits_start = 0;
-    int show_credits = 1;
-
-    if (fb_init(&width, &height) != 0) {
-        printf("PS3 CHATGPT: framebuffer init failed\n");
-        return 1;
-    }
-
-    printf("PS3 CHATGPT - SYSTEM ONLINE (%ux%u)\n", width, height);
-    int freetype_ok = (fb_freetype_test(
-    "/dev_hdd0/game/CHATGPT01/USRDIR/fonts/Inter-Regular.ttf"
-) == 0);
-
-    /* Every screen goes through the FreeType path when the face loaded; the
-     * bitmap font is only the fallback. */
-    g_font_ready = freetype_ok;
-    credits_start = sysGetSystemTime();
-
-    ioPadInit(PAD_PORTS);
-    if (register_sysutil_callback() != 0) {
-    printf("PS3 CHATGPT: sysutil callback unavailable, XMB quit will not be handled\n");
-    }
-
-    {
-        Canvas canvas = { fb_buffer_ptr(0), (int)width, (int)height };
-
-            if (show_credits)
-                draw_credits(&canvas, frame++, freetype_ok);
-            else
-                render(&canvas, frame++);
-
-        }
-    fb_present(0);
-    current = 1;
-    while (g_running) {
-        Canvas canvas = { fb_buffer_ptr(current), (int)width, (int)height };
-
-        sysUtilCheckCallback();
-        poll_pad();
-
-if (!g_running)
-    break;
-
-if (g_circle_back_pending) {
-    g_circle_back_pending = 0;
-
-    if (g_screen != 0) {
-        g_screen = 0;
-        g_selected_item = 0;
-    }
-}
-
-fb_wait();
-
-if (show_credits &&
-    (u64)sysGetSystemTime() - credits_start >= 4000000ULL)
-    show_credits = 0;
-
-if (show_credits)
-    draw_credits(&canvas, frame++, freetype_ok);
-else
-    render(&canvas, frame++);
-
-fb_present(current);
-        current ^= 1;
-    }
-
-    if (g_sysutil_slot >= 0)
-        sysUtilUnregisterCallback(g_sysutil_slot);
-    ioPadEnd();
-    fb_shutdown();
-
-    printf("PS3 CHATGPT: exiting\n");
-    return 0;
-}
+        
