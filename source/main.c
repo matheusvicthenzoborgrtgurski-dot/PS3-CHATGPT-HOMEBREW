@@ -664,8 +664,8 @@ static void poll_pad(void)
             down_pressed = data.BTN_DOWN ? 1 : 0;
             left_pressed = data.BTN_LEFT ? 1 : 0;
             right_pressed = data.BTN_RIGHT ? 1 : 0;
-            x_pressed = data.BTN_CROSS ? 1 : 0;
-break;
+                        x_pressed = data.BTN_CROSS ? 1 : 0;
+            break;
         }
     }
 
