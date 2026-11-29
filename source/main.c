@@ -977,50 +977,6 @@ static int slice_width(const char *s, int len, int size)
     return line_width(size, tmp);
 }
 
-/* First offset whose suffix up to the caret still fits 'avail' pixels, so the
- * caret stays visible while a long line is typed. */
-static int fit_prefix(const char *line, int caret, int size, int avail)
-{
-    int start = 0;
-    int total;
-    int space_width;
-    
-    if (caret <= 0)
-        return 0;
-
-    /*
-     * Measure the visible prefix once, then remove glyph advances from the
-     * left until the caret fits. The previous loop re-measured the entire
-     * remaining suffix for every character (quadratic work on each keypress).
-     */
-    total = slice_width(line, caret, size);
-    space_width = line_width(size, " ");
-
-    while (start < caret && total > avail) {
-        char glyph[6];
-        int bytes = utf8_char_len(line + start);
-        int advance;
-
-        if (bytes < 1 || start + bytes > caret)
-            bytes = 1;
-
-        memcpy(glyph, line + start, (size_t)bytes);
-        glyph[bytes] = ' ';
-        glyph[bytes + 1] = '\0';
-
-        /* Appending a space exposes this glyph's advance even in the
-         * bitmap fallback, whose width helper omits the final glyph gap. */
-        advance = line_width(size, glyph) - space_width;
-        if (advance < 0)
-            advance = 0;
-
-        total -= advance;
-        start += bytes;
-    }
-
-    return start;
-}
-
 /* ------------------------------------------------------------------------- */
 /* Application state                                                         */
 /* ------------------------------------------------------------------------- */
@@ -1773,7 +1729,6 @@ static void draw_input(Canvas *c, const Layout *l, const AppState *app,
     int max_lines;
     int lines;
     int caret_line = 0;
-    int caret_start = 0;
     int caret_col = 0;
     int caret_x = field_x;
     int caret_y = y + pad;
@@ -2574,6 +2529,9 @@ static Rect dirty_for_event(const AppState *app, const InputEvent *ev,
                             const Layout *l, int width, int height)
 {
     Rect full = region_full(width, height);
+
+    if (app->exit_confirm)
+        return full;
 
     if (app->screen == SCREEN_MENU) {
         switch (ev->type) {
