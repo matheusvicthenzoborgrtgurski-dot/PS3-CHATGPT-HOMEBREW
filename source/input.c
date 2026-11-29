@@ -122,7 +122,7 @@ static void pad_transitions(unsigned previous, unsigned current,
     if (pressed & LB_DOWN)     push_event(events, count, max, EV_DOWN);
     if (pressed & LB_LEFT)     push_event(events, count, max, EV_LEFT);
     if (pressed & LB_RIGHT)    push_event(events, count, max, EV_RIGHT);
-    if (pressed & LB_CIRCLE)   input_request_quit();
+    if (pressed & LB_CIRCLE)   push_event(events, count, max, EV_CANCEL);
     if (pressed & LB_CROSS)    push_event(events, count, max, EV_CONFIRM);
     if (pressed & LB_SQUARE)   push_event(events, count, max, EV_SQUARE);
     if (pressed & LB_TRIANGLE) push_event(events, count, max, EV_TRIANGLE);
