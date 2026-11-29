@@ -1026,6 +1026,8 @@ static int fit_prefix(const char *line, int caret, int size, int avail)
 /* ------------------------------------------------------------------------- */
 static int g_layout_gen = 1;
 static int g_freetype_ok;
+/* Set only after the future bridge completes a real connection handshake. */
+static int g_ai_connected = 0;
 
 static const char *const MENU_LABELS_ACCENTED[4] = {
     "Novo Chat",
@@ -2170,13 +2172,16 @@ static void draw_exit_dialog(Canvas *c, const Layout *l,
     fill_round_rect(c, bx, by, bw, l->text_body * 2,
                     l->text_body / 2,
                     app->exit_choice == 0 ? COL_PURPLE : COL_PANEL);
-    draw_line_centered(c, by + (l->text_body * 2 - l->text_small) / 2,
-                       l->text_small, COL_WHITE, "SIM");
+    draw_line(c, bx + (bw - line_width(l->text_small, "SIM")) / 2,
+              by + (l->text_body * 2 - l->text_small) / 2,
+              l->text_small, COL_WHITE, "SIM");
     fill_round_rect(c, bx + bw + gap, by, bw, l->text_body * 2,
                     l->text_body / 2,
                     app->exit_choice == 1 ? COL_PURPLE : COL_PANEL);
-    draw_line_centered(c, by + (l->text_body * 2 - l->text_small) / 2,
-                       l->text_small, COL_WHITE, "NAO");
+    draw_line(c, bx + bw + gap +
+              (bw - line_width(l->text_small, "NAO")) / 2,
+              by + (l->text_body * 2 - l->text_small) / 2,
+              l->text_small, COL_WHITE, "NAO");
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2340,7 +2345,10 @@ static void handle_event(AppState *app, const InputEvent *ev)
                 start_new_chat(app);
                 break;
             case 1:
-                open_chat(app, 1);
+                /* Never expose a fake/offline conversation history. The bridge
+                 * will set g_ai_connected after a successful handshake. */
+                if (g_ai_connected)
+                    open_chat(app, 1);
                 break;
             case 2:
                 open_chat(app, 0);
@@ -2873,6 +2881,7 @@ int main(void)
         for (i = 0; i < count; i++) {
             if (events[i].type == EV_MOUSE_CLICK) {
                 int mx = events[i].x;
+                int my = events[i].y;
                 if (app.exit_confirm) {
                     int dx, dy, dw, dh, dbw, dby, gap, bx;
                     exit_dialog_bounds(&layout, &dx, &dy, &dw, &dh,
@@ -2894,7 +2903,6 @@ int main(void)
                         events[i].type = EV_NONE;
                     }
                 } else {
-                int my = events[i].y;
                 int step = layout.item_h + layout.item_gap;
 
                 /*
