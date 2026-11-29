@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: ps3-chatgpt-bridge
+    runtime: python
+    plan: free
+    buildCommand: pip install -r server/requirements.txt
+    startCommand: gunicorn --chdir server app:app --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 90
+    healthCheckPath: /health
+    envVars:
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: PS3_BRIDGE_TOKEN
+        generateValue: true
+      - key: OPENROUTER_MODEL
+        value: openai/gpt-oss-20b:free
