@@ -120,6 +120,8 @@ typedef struct {
     int input_cursor;        /* byte offset of the caret, 0..input_len */
     int input_chars;
     int scroll;
+    int exit_confirm;
+    int exit_choice; /* 0 = SIM, 1 = NAO (safe default) */
 } AppState;
 
 /* ------------------------------------------------------------------------- */
@@ -1770,12 +1772,13 @@ static void draw_input(Canvas *c, const Layout *l, const AppState *app,
     int lines;
     int caret_line = 0;
     int caret_start = 0;
-    int caret_col;
+    int caret_col = 0;
     int caret_x = field_x;
     int caret_y = y + pad;
     int first_line;
     int block_y;
     int i;
+    static Span input_spans[MAX_INPUT_CHARS + 1];
     Canvas saved;
 
     /* Glow + panel: the box is the visual focus of the screen. */
@@ -1784,24 +1787,31 @@ static void draw_input(Canvas *c, const Layout *l, const AppState *app,
 
     avail = field_w - pad / 2;
 
-    /* Line and column the caret is on. */
-    for (i = 0; i < app->input_cursor && i < app->input_len; i++) {
-        if (app->input[i] == '\n') {
-            caret_line++;
-            caret_start = i + 1;
-        }
-    }
-    caret_col = app->input_cursor - caret_start;
-
+    /* Wrap automatically at the available field width. Explicit newlines
+     * remain respected, while long words are split at UTF-8 boundaries. */
     line_h = l->text_body + l->text_body / 3;
     max_lines = field_h / line_h;
     if (max_lines < 1)
         max_lines = 1;
-
-    lines = 1;
-    for (i = 0; i < app->input_len; i++)
-        if (app->input[i] == '\n')
-            lines++;
+    lines = wrap_text(app->input, l->text_body, avail, input_spans,
+                      MAX_INPUT_CHARS + 1);
+    for (i = 0; i < lines; i++) {
+        int end = input_spans[i].start + input_spans[i].len;
+        if (app->input_cursor < input_spans[i].start) {
+            caret_line = i;
+            caret_col = 0;
+            break;
+        }
+        if (app->input_cursor <= end) {
+            caret_line = i;
+            caret_col = app->input_cursor - input_spans[i].start;
+            break;
+        }
+        if (i == lines - 1) {
+            caret_line = i;
+            caret_col = input_spans[i].len;
+        }
+    }
 
     first_line = caret_line - max_lines + 1;
     if (first_line < 0)
@@ -1829,38 +1839,20 @@ static void draw_input(Canvas *c, const Layout *l, const AppState *app,
         static char linebuf[MAX_INPUT_BYTES + 1];
 
         for (i = first_line; i < first_line + max_lines && i < lines; i++) {
-            int ls = 0;
-            int le;
-            int start = 0;
+            int len = input_spans[i].len;
             int ty = block_y + (i - first_line) * line_h;
-            int line_no;
 
-            /* Start of line i. */
-            for (line_no = 0, ls = 0; line_no < i && ls < app->input_len;
-                 ls++) {
-                if (app->input[ls] == '\n')
-                    line_no++;
-            }
-
-            le = ls;
-            while (le < app->input_len && app->input[le] != '\n')
-                le++;
-            if (le - ls > MAX_INPUT_BYTES)
-                le = ls + MAX_INPUT_BYTES;
-
-            memcpy(linebuf, app->input + ls, (size_t)(le - ls));
-            linebuf[le - ls] = '\0';
-
-            if (i == caret_line)
-                start = fit_prefix(linebuf, caret_col, l->text_body, avail);
-
-            draw_line(c, field_x, ty, l->text_body, COL_WHITE,
-                      linebuf + start);
+            if (len > MAX_INPUT_BYTES)
+                len = MAX_INPUT_BYTES;
+            memcpy(linebuf, app->input + input_spans[i].start, (size_t)len);
+            linebuf[len] = '\0';
+            draw_line(c, field_x, ty, l->text_body, COL_WHITE, linebuf);
 
             if (i == caret_line) {
-                caret_x = field_x +
-                          slice_width(linebuf + start, caret_col - start,
-                                      l->text_body);
+                int col = caret_col;
+                if (col < 0) col = 0;
+                if (col > len) col = len;
+                caret_x = field_x + slice_width(linebuf, col, l->text_body);
                 caret_y = ty;
             }
         }
@@ -2146,6 +2138,47 @@ static void draw_mouse_cursor(Canvas *c, int x, int y)
     draw_segment(c, x, y + 12, x, y, 2, COL_PURPLE_HI);
 }
 
+
+/* Exit confirmation shown from the home/chat screen. */
+static void exit_dialog_bounds(const Layout *l, int *x, int *y, int *w,
+                               int *h, int *button_w, int *button_y)
+{
+    *w = l->w * 46 / 100;
+    if (*w > 560) *w = 560;
+    if (*w < 300) *w = 300;
+    *h = l->h * 30 / 100;
+    if (*h < 150) *h = 150;
+    *x = (l->w - *w) / 2;
+    *y = (l->h - *h) / 2;
+    *button_w = *w / 3;
+    *button_y = *y + *h - l->text_body * 3;
+}
+
+static void draw_exit_dialog(Canvas *c, const Layout *l,
+                             const AppState *app)
+{
+    int x, y, w, h, bw, by, gap, bx;
+    exit_dialog_bounds(l, &x, &y, &w, &h, &bw, &by);
+    fill_rect(c, 0, 0, c->width, c->height, 0x00070410u);
+    draw_panel(c, x, y, w, h, l->item_h / 3, COL_PANEL_2, COL_PURPLE);
+    draw_line_centered(c, y + l->text_body * 2, l->text_title,
+                       COL_WHITE, "Deseja sair do app?");
+    draw_line_centered(c, y + l->text_body * 4, l->text_small,
+                       COL_DIM, "Voce voltara para o XMB do PS3");
+    gap = l->text_body;
+    bx = x + (w - (bw * 2 + gap)) / 2;
+    fill_round_rect(c, bx, by, bw, l->text_body * 2,
+                    l->text_body / 2,
+                    app->exit_choice == 0 ? COL_PURPLE : COL_PANEL);
+    draw_line_centered(c, by + (l->text_body * 2 - l->text_small) / 2,
+                       l->text_small, COL_WHITE, "SIM");
+    fill_round_rect(c, bx + bw + gap, by, bw, l->text_body * 2,
+                    l->text_body / 2,
+                    app->exit_choice == 1 ? COL_PURPLE : COL_PANEL);
+    draw_line_centered(c, by + (l->text_body * 2 - l->text_small) / 2,
+                       l->text_small, COL_WHITE, "NAO");
+}
+
 /* ------------------------------------------------------------------------- */
 /* Scene                                                                     */
 /* ------------------------------------------------------------------------- */
@@ -2235,6 +2268,8 @@ static void render_scene(Canvas *c, const Layout *l, AppState *app,
                               l->panel_w + 8, sh + 8))
             draw_suggestions(c, l, app);
     }
+    if (app->exit_confirm)
+        draw_exit_dialog(c, l, app);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -2264,6 +2299,21 @@ static void start_new_chat(AppState *app)
 
 static void handle_event(AppState *app, const InputEvent *ev)
 {
+    if (app->exit_confirm) {
+        if (ev->type == EV_LEFT || ev->type == EV_RIGHT ||
+            ev->type == EV_UP || ev->type == EV_DOWN) {
+            app->exit_choice = 1 - app->exit_choice;
+        } else if (ev->type == EV_CONFIRM) {
+            if (app->exit_choice == 0)
+                input_request_quit();
+            else
+                app->exit_confirm = 0;
+        } else if (ev->type == EV_CANCEL) {
+            app->exit_confirm = 0;
+        }
+        return;
+    }
+
     switch (app->screen) {
     case SCREEN_CREDITS:
         if (ev->type != EV_NONE)
@@ -2392,8 +2442,8 @@ static void handle_event(AppState *app, const InputEvent *ev)
             app->suggestion_index = 0;
             break;
         case EV_CANCEL:
-            app->screen = SCREEN_MENU;
-            app->menu_index = 0;
+            app->exit_confirm = 1;
+            app->exit_choice = 1;
             break;
         case EV_UP:
         case EV_SCROLL_UP:
@@ -2823,6 +2873,27 @@ int main(void)
         for (i = 0; i < count; i++) {
             if (events[i].type == EV_MOUSE_CLICK) {
                 int mx = events[i].x;
+                if (app.exit_confirm) {
+                    int dx, dy, dw, dh, dbw, dby, gap, bx;
+                    exit_dialog_bounds(&layout, &dx, &dy, &dw, &dh,
+                                       &dbw, &dby);
+                    gap = layout.text_body;
+                    bx = dx + (dw - (dbw * 2 + gap)) / 2;
+                    if (my >= dby && my < dby + layout.text_body * 2) {
+                        if (mx >= bx && mx < bx + dbw) {
+                            app.exit_choice = 0;
+                            events[i].type = EV_CONFIRM;
+                        } else if (mx >= bx + dbw + gap &&
+                                   mx < bx + dbw * 2 + gap) {
+                            app.exit_choice = 1;
+                            events[i].type = EV_CONFIRM;
+                        } else {
+                            events[i].type = EV_NONE;
+                        }
+                    } else {
+                        events[i].type = EV_NONE;
+                    }
+                } else {
                 int my = events[i].y;
                 int step = layout.item_h + layout.item_gap;
 
@@ -2911,6 +2982,7 @@ int main(void)
                 } else {
                     /* Non-interactive settings/info panels do not dismiss. */
                     events[i].type = EV_NONE;
+                }
                 }
             }
 
